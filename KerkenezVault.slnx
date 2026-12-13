@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/KerkenezVault.Core/KerkenezVault.Core.csproj" />
+    <Project Path="src/KerkenezVault/KerkenezVault.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/KerkenezVault.Tests/KerkenezVault.Tests.csproj" />
+  </Folder>
+</Solution>
