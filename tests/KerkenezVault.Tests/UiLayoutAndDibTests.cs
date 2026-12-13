@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using KerkenezVault.Core.Config;
 using KerkenezVault.Core.Providers;
 using KerkenezVault.Core.Security;
 using KerkenezVault.Native;
@@ -526,5 +527,195 @@ public sealed class UiLayoutAndDibTests
         {
             try { Directory.Delete(dir, recursive: true); } catch { }
         }
+    }
+
+    [Fact]
+    public void ThemePreference_Uses_Clean_Dark_Light_System_Names()
+    {
+        var names = Enum.GetNames<ThemePreference>();
+        Assert.Equal(["Dark", "System", "Light"], names);
+        Assert.DoesNotContain("DarkTintedGlass", names);
+        Assert.Equal(0, (int)ThemePreference.Dark);
+        Assert.Equal(ThemePreference.Dark, new VaultConfig().Theme);
+    }
+
+    [Fact]
+    public void BackdropContrast_Sampler_And_ThemeAdaptation_Boosts_Opposite_Backdrops()
+    {
+        uint[] whitePx = [0xFFFF_FFFFu, 0xFFFF_FFFFu, 0xFFFF_FFFFu, 0xFFFF_FFFFu];
+        uint[] blackPx = [0xFF00_0000u, 0xFF00_0000u, 0xFF00_0000u, 0xFF00_0000u];
+        uint[] midPx = [0xFF80_8080u, 0xFF80_8080u];
+
+        Assert.InRange(BackdropContrastSampler.ComputeAverageLuminanceFromBgra(whitePx), 0.99f, 1.0f);
+        Assert.InRange(BackdropContrastSampler.ComputeAverageLuminanceFromBgra(blackPx), 0.0f, 0.01f);
+        Assert.InRange(BackdropContrastSampler.ComputeAverageLuminanceFromBgra(midPx), 0.48f, 0.52f);
+
+        var dark = VaultTheme.Build(isLight: false, enableTransparency: true, rawAccent: null);
+        var darkOnDark = dark.AdaptForBackdrop(0.10f);
+        var darkOnWhite = dark.AdaptForBackdrop(0.95f);
+
+        Assert.Equal(0x8000_0000u, darkOnDark.AcrylicGradientAbgr);
+        Assert.True((darkOnWhite.AcrylicGradientAbgr >> 24) > (darkOnDark.AcrylicGradientAbgr >> 24));
+        Assert.True(darkOnWhite.CardBg.A > darkOnDark.CardBg.A);
+        Assert.True(darkOnWhite.TextMuted.R >= darkOnDark.TextMuted.R);
+
+        var light = VaultTheme.Build(isLight: true, enableTransparency: true, rawAccent: null);
+        var lightOnLight = light.AdaptForBackdrop(0.90f);
+        var lightOnBlack = light.AdaptForBackdrop(0.05f);
+
+        Assert.Equal(0xB0FC_F9F8u, lightOnLight.AcrylicGradientAbgr);
+        Assert.True((lightOnBlack.AcrylicGradientAbgr >> 24) > (lightOnLight.AcrylicGradientAbgr >> 24));
+        Assert.True(lightOnBlack.CardBg.A > lightOnLight.CardBg.A);
+        Assert.True(lightOnBlack.TextMuted.R <= lightOnLight.TextMuted.R);
+    }
+
+    [Fact]
+    public void FluentReveal_LightsUp_Hovered_Surface_And_Nearby_Border_Without_Affecting_Far_Pixels()
+    {
+        const int w = 200;
+        const int h = 200;
+        var dark = VaultTheme.Build(isLight: false, enableTransparency: true, rawAccent: null);
+        var btnRect = new TrayRect(20, 20, 120, 40);
+
+        nint screenDc = Win32Methods.GetDC(0);
+        try
+        {
+            static byte[] RenderCase(nint dc, int w, int h, TrayRect rect, VaultTheme theme, float cx, float cy, bool hovered)
+            {
+                using var canvas = FrostedCanvas.Create(dc, w, h)!;
+                canvas.ClearFrosted(theme.BgBase, acrylicActive: false);
+                canvas.FillRoundedRect(rect, 8f, theme.CardBg);
+                canvas.DrawFluentReveal(rect, 8f, cx, cy, cursorInside: true, isHovered: hovered, theme, 96);
+                return canvas.CopyBgraBytes();
+            }
+
+            static int LumAt(byte[] px, int w, int x, int y)
+            {
+                int idx = (y * w + x) * 4;
+                return px[idx] + px[idx + 1] + px[idx + 2];
+            }
+
+            byte[] basePx;
+            using (var baseCanvas = FrostedCanvas.Create(screenDc, w, h)!)
+            {
+                baseCanvas.ClearFrosted(dark.BgBase, acrylicActive: false);
+                baseCanvas.FillRoundedRect(btnRect, 8f, dark.CardBg);
+                basePx = baseCanvas.CopyBgraBytes();
+            }
+
+            // Cursor inside button -> radial spotlight brightens interior under cursor without touching far pixels
+            byte[] hoverPx = RenderCase(screenDc, w, h, btnRect, dark, 60f, 40f, hovered: true);
+            Assert.True(LumAt(hoverPx, w, 60, 40) > LumAt(basePx, w, 60, 40));
+            Assert.Equal(LumAt(basePx, w, 190, 190), LumAt(hoverPx, w, 190, 190));
+
+            // Cursor just outside right edge -> subtle border glow on right border edge without interior fill
+            byte[] nearBorderPx = RenderCase(screenDc, w, h, btnRect, dark, 148f, 40f, hovered: false);
+            Assert.True(LumAt(nearBorderPx, w, 139, 40) > LumAt(basePx, w, 139, 40));
+            Assert.Equal(LumAt(basePx, w, 30, 40), LumAt(nearBorderPx, w, 30, 40));
+            Assert.Equal(LumAt(basePx, w, 190, 190), LumAt(nearBorderPx, w, 190, 190));
+        }
+        finally
+        {
+            _ = Win32Methods.ReleaseDC(0, screenDc);
+        }
+    }
+
+    [Fact]
+    public void MainFlyout_SmoothScroll_And_Animations_Support_Fractional_Pixel_Offsets_And_Clipping()
+    {
+        const int dpi = 96;
+        var scroll0 = MainFlyoutLayout.Build(
+            dpi, MainFlyoutTab.Vault, GeneratorSubTab.Password,
+            isUnlocked: true, showSignInForm: false, LoginServerPreset.BitwardenUs,
+            showTwoFactorInput: false, needsEnrollment: false, AuthMode.MasterPassword,
+            isRepromptOpen: false, folderDropdownOpen: false, folderOptionCount: 4,
+            allItemsCollapsed: false, itemCount: 15, scrollOffset: 0,
+            hasSearchQuery: false, hasMoreSheet: false, moreSheetHasTotp: false,
+            moreSheetHasUrl: false, hasToast: false,
+            scrollPixelOffset: 0f);
+
+        var scroll23 = MainFlyoutLayout.Build(
+            dpi, MainFlyoutTab.Vault, GeneratorSubTab.Password,
+            isUnlocked: true, showSignInForm: false, LoginServerPreset.BitwardenUs,
+            showTwoFactorInput: false, needsEnrollment: false, AuthMode.MasterPassword,
+            isRepromptOpen: false, folderDropdownOpen: false, folderOptionCount: 4,
+            allItemsCollapsed: false, itemCount: 15, scrollOffset: 0,
+            hasSearchQuery: false, hasMoreSheet: false, moreSheetHasTotp: false,
+            moreSheetHasUrl: false, hasToast: false,
+            scrollPixelOffset: 23f);
+
+        Assert.True(scroll0.MaxScrollPx > 0f);
+        Assert.Null(scroll23.FolderDropdownRect);
+        Assert.NotNull(scroll23.ListViewportRect);
+        Assert.Equal(scroll0.VisibleCards[0].CardRect.Y - 23, scroll23.VisibleCards[0].CardRect.Y);
+        Assert.NotEqual(FlyoutHitKind.ItemCard, scroll23.HitTest(scroll23.ListViewportRect.Value.X + 40, scroll23.ListViewportRect.Value.Y - 2)?.Kind);
+        Assert.NotEqual(FlyoutHitKind.ItemCard, scroll23.HitTest(scroll23.ListViewportRect.Value.X + 40, scroll23.ListViewportRect.Value.Bottom + 2)?.Kind);
+
+        var ddHalf = MainFlyoutLayout.Build(
+            dpi, MainFlyoutTab.Vault, GeneratorSubTab.Password,
+            isUnlocked: true, showSignInForm: false, LoginServerPreset.BitwardenUs,
+            showTwoFactorInput: false, needsEnrollment: false, AuthMode.MasterPassword,
+            isRepromptOpen: false, folderDropdownOpen: true, folderOptionCount: 8,
+            allItemsCollapsed: false, itemCount: 5, scrollOffset: 0,
+            hasSearchQuery: false, hasMoreSheet: false, moreSheetHasTotp: false,
+            moreSheetHasUrl: false, hasToast: false,
+            folderDropdownAnim: 0.5f);
+        var ddFull = MainFlyoutLayout.Build(
+            dpi, MainFlyoutTab.Vault, GeneratorSubTab.Password,
+            isUnlocked: true, showSignInForm: false, LoginServerPreset.BitwardenUs,
+            showTwoFactorInput: false, needsEnrollment: false, AuthMode.MasterPassword,
+            isRepromptOpen: false, folderDropdownOpen: true, folderOptionCount: 8,
+            allItemsCollapsed: false, itemCount: 5, scrollOffset: 0,
+            hasSearchQuery: false, hasMoreSheet: false, moreSheetHasTotp: false,
+            moreSheetHasUrl: false, hasToast: false,
+            folderDropdownAnim: 1f);
+
+        Assert.NotNull(ddHalf.FolderDropdownRect);
+        Assert.NotNull(ddFull.FolderDropdownRect);
+        Assert.InRange(ddHalf.FolderDropdownRect.Value.Height, 1, ddFull.FolderDropdownRect.Value.Height - 1);
+
+        var allHalf = MainFlyoutLayout.Build(
+            dpi, MainFlyoutTab.Vault, GeneratorSubTab.Password,
+            isUnlocked: true, showSignInForm: false, LoginServerPreset.BitwardenUs,
+            showTwoFactorInput: false, needsEnrollment: false, AuthMode.MasterPassword,
+            isRepromptOpen: false, folderDropdownOpen: false, folderOptionCount: 2,
+            allItemsCollapsed: false, itemCount: 5, scrollOffset: 0,
+            hasSearchQuery: false, hasMoreSheet: false, moreSheetHasTotp: false,
+            moreSheetHasUrl: false, hasToast: false,
+            allItemsAnim: 0.4f);
+
+        Assert.NotNull(allHalf.ListViewportRect);
+        Assert.InRange(allHalf.ListViewportRect.Value.Height, 1, scroll0.ListViewportRect!.Value.Height - 1);
+
+        var sheetHalf = MainFlyoutLayout.Build(
+            dpi, MainFlyoutTab.Vault, GeneratorSubTab.Password,
+            isUnlocked: true, showSignInForm: false, LoginServerPreset.BitwardenUs,
+            showTwoFactorInput: false, needsEnrollment: false, AuthMode.MasterPassword,
+            isRepromptOpen: false, folderDropdownOpen: false, folderOptionCount: 2,
+            allItemsCollapsed: false, itemCount: 5, scrollOffset: 0,
+            hasSearchQuery: false, hasMoreSheet: true, moreSheetHasTotp: true,
+            moreSheetHasUrl: true, hasToast: false,
+            moreSheetAnim: 0.5f);
+        var sheetFull = MainFlyoutLayout.Build(
+            dpi, MainFlyoutTab.Vault, GeneratorSubTab.Password,
+            isUnlocked: true, showSignInForm: false, LoginServerPreset.BitwardenUs,
+            showTwoFactorInput: false, needsEnrollment: false, AuthMode.MasterPassword,
+            isRepromptOpen: false, folderDropdownOpen: false, folderOptionCount: 2,
+            allItemsCollapsed: false, itemCount: 5, scrollOffset: 0,
+            hasSearchQuery: false, hasMoreSheet: true, moreSheetHasTotp: true,
+            moreSheetHasUrl: true, hasToast: false,
+            moreSheetAnim: 1f);
+
+        Assert.NotNull(sheetHalf.MoreSheetRect);
+        Assert.NotNull(sheetFull.MoreSheetRect);
+        Assert.True(sheetHalf.MoreSheetRect.Value.Y > sheetFull.MoreSheetRect.Value.Y);
+
+        var ctxHalf = ContextMenuLayout.Build(dpi, isUnlocked: true, pinnedCount: 1, hasToast: false, switchVaultExpanded: true, profileCount: 3, switchVaultProgress: 0.5f);
+        var ctxFull = ContextMenuLayout.Build(dpi, isUnlocked: true, pinnedCount: 1, hasToast: false, switchVaultExpanded: true, profileCount: 3, switchVaultProgress: 1f);
+        var ctxClosed = ContextMenuLayout.Build(dpi, isUnlocked: true, pinnedCount: 1, hasToast: false, switchVaultExpanded: false, profileCount: 3);
+        Assert.NotNull(ctxHalf.SwitchVaultDrawerRect);
+        Assert.NotNull(ctxFull.SwitchVaultDrawerRect);
+        Assert.Null(ctxClosed.SwitchVaultDrawerRect);
+        Assert.InRange(ctxHalf.SwitchVaultDrawerRect.Value.Height, 1, ctxFull.SwitchVaultDrawerRect.Value.Height - 1);
     }
 }

@@ -113,10 +113,110 @@ public sealed class VaultTheme
         {
             ThemePreference.Light => true,
             ThemePreference.System => DetectSystemUsesLightTheme(),
-            _ => false // Dark TintedGlass default
+            _ => false // Dark default
         };
         return Build(isLight, DetectTransparencyEnabled(), DetectAccentColor());
     }
+
+    /// <summary>
+    /// Tunes Acrylic/glass opacity and surface contrast when the popup sits over an opposing
+    /// background (e.g., Dark theme over a bright white window, or Light theme over a pure black window).
+    /// </summary>
+    public VaultTheme AdaptForBackdrop(float backdropLuminance)
+    {
+        if (!EnableTransparency)
+        {
+            return this;
+        }
+
+        float lum = Math.Clamp(backdropLuminance, 0f, 1f);
+        if (!IsLight && lum > 0.45f)
+        {
+            float opposition = Math.Clamp((lum - 0.45f) / 0.50f, 0f, 1f);
+            byte acrylicAlpha = (byte)MathF.Round(128f + opposition * (224f - 128f)); // 0x80 -> 0xE0
+            uint abgr = ((uint)acrylicAlpha << 24) | 0x0010_0D0Du; // ABGR for #0D0D10
+
+            byte cardAlpha = (byte)MathF.Round(24f + opposition * 84f);
+            byte drawerAlpha = (byte)MathF.Round(Math.Max(DrawerBg.A, 224f + opposition * 24f));
+            return CloneWith(
+                acrylicGradientAbgr: abgr,
+                cardBg: Rgba8.Rgba(16, 18, 24, cardAlpha),
+                drawerBg: DrawerBg.WithAlpha(drawerAlpha),
+                rowHover: Rgba8.Rgba(255, 255, 255, (byte)MathF.Round(RowHover.A + opposition * 14f)),
+                segmentTrack: Rgba8.Rgba(6, 8, 12, (byte)MathF.Round(SegmentTrack.A + opposition * 64f)),
+                divider: Rgba8.Rgba(255, 255, 255, (byte)MathF.Round(Divider.A + opposition * 14f)),
+                textSecondary: TextSecondary.Lerp(Rgba8.Rgb(220, 226, 238), opposition * 0.45f),
+                textMuted: TextMuted.Lerp(Rgba8.Rgb(180, 188, 206), opposition * 0.52f));
+        }
+
+        if (IsLight && lum < 0.55f)
+        {
+            float opposition = Math.Clamp((0.55f - lum) / 0.50f, 0f, 1f);
+            byte acrylicAlpha = (byte)MathF.Round(176f + opposition * (238f - 176f)); // 0xB0 -> 0xEE
+            uint abgr = ((uint)acrylicAlpha << 24) | 0x00FC_F9F8u;
+
+            byte cardAlpha = (byte)MathF.Round(120f + opposition * 96f);
+            byte drawerAlpha = (byte)MathF.Round(Math.Max(DrawerBg.A, 234f + opposition * 18f));
+            return CloneWith(
+                acrylicGradientAbgr: abgr,
+                cardBg: Rgba8.Rgba(255, 255, 255, cardAlpha),
+                drawerBg: DrawerBg.WithAlpha(drawerAlpha),
+                rowHover: Rgba8.Rgba(0, 0, 0, (byte)MathF.Round(RowHover.A + opposition * 10f)),
+                segmentTrack: Rgba8.Rgba(235, 237, 242, (byte)MathF.Round(140f + opposition * 70f)),
+                divider: Rgba8.Rgba(0, 0, 0, (byte)MathF.Round(Divider.A + opposition * 14f)),
+                textSecondary: TextSecondary.Lerp(Rgba8.Rgb(38, 44, 58), opposition * 0.48f),
+                textMuted: TextMuted.Lerp(Rgba8.Rgb(68, 76, 94), opposition * 0.52f));
+        }
+
+        return this;
+    }
+
+    private VaultTheme CloneWith(
+        uint acrylicGradientAbgr,
+        Rgba8 cardBg,
+        Rgba8 drawerBg,
+        Rgba8 rowHover,
+        Rgba8 segmentTrack,
+        Rgba8 divider,
+        Rgba8 textSecondary,
+        Rgba8 textMuted) => new()
+        {
+            IsLight = IsLight,
+            EnableTransparency = EnableTransparency,
+            AcrylicGradientAbgr = acrylicGradientAbgr,
+            BgBase = BgBase,
+            DrawerBg = drawerBg,
+            DrawerBorder = DrawerBorder,
+            DrawerScrim = DrawerScrim,
+            CardBg = cardBg,
+            RowHover = rowHover,
+            SegmentTrack = segmentTrack,
+            SegmentSelectedBorder = SegmentSelectedBorder,
+            Divider = divider,
+            SwitchOffBg = SwitchOffBg,
+            SwitchOffBorder = SwitchOffBorder,
+            SwitchKnob = SwitchKnob,
+            ScrollbarThumb = ScrollbarThumb,
+            Accent = Accent,
+            GlassBtnTint = GlassBtnTint,
+            GlassBtnEdgeAlpha = GlassBtnEdgeAlpha,
+            GlassBtnCenterAlpha = GlassBtnCenterAlpha,
+            GlassBtnHoverEdgeAlpha = GlassBtnHoverEdgeAlpha,
+            GlassBtnHoverCenterAlpha = GlassBtnHoverCenterAlpha,
+            GlassBtnBorder = GlassBtnBorder,
+            GlassDangerTint = GlassDangerTint,
+            TopSheen = TopSheen,
+            TextPrimary = TextPrimary,
+            TextSecondary = textSecondary,
+            TextMuted = textMuted,
+            DangerHoverBg = DangerHoverBg,
+            DangerText = DangerText,
+            StatusLocked = StatusLocked,
+            StatusSyncing = StatusSyncing,
+            StatusUnlocked = StatusUnlocked,
+            StatusAlert = StatusAlert,
+            DwmBorderColorRef = DwmBorderColorRef
+        };
 
     public static VaultTheme Build(bool isLight, bool enableTransparency, Rgba8? rawAccent)
     {

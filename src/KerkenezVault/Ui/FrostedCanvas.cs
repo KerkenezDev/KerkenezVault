@@ -381,6 +381,167 @@ public sealed unsafe class FrostedCanvas : IDisposable
         }
     }
 
+    public void DrawRevealSurface(
+        TrayRect rect,
+        float radius,
+        float cursorX,
+        float cursorY,
+        float spotlightRadius,
+        Rgba8 glowColor)
+    {
+        if (rect.Width <= 0 || rect.Height <= 0 || glowColor.A == 0 || spotlightRadius <= 1f) return;
+
+        int minX = Math.Max(rect.X - 1, (int)MathF.Floor(cursorX - spotlightRadius));
+        int minY = Math.Max(rect.Y - 1, (int)MathF.Floor(cursorY - spotlightRadius));
+        int maxX = Math.Min(rect.Right + 1, (int)MathF.Ceiling(cursorX + spotlightRadius));
+        int maxY = Math.Min(rect.Bottom + 1, (int)MathF.Ceiling(cursorY + spotlightRadius));
+        (int x0, int y0, int x1, int y1) = ClipBounds(minX, minY, maxX, maxY);
+        if (x0 >= x1 || y0 >= y1) return;
+
+        float hw = rect.Width * 0.5f;
+        float hh = rect.Height * 0.5f;
+        float cx = rect.X + hw;
+        float cy = rect.Y + hh;
+        float r = Math.Clamp(radius, 0.5f, Math.Min(hw, hh));
+        float bx = hw - r;
+        float by = hh - r;
+        float rSq = spotlightRadius * spotlightRadius;
+
+        int stride = _main.Width;
+        Span<uint> buf = _main.Pixels;
+
+        for (int py = y0; py < y1; py++)
+        {
+            float pcy = py + 0.5f;
+            float gdy = pcy - cursorY;
+            float gdy2 = gdy * gdy;
+            if (gdy2 >= rSq) continue;
+
+            float dy = MathF.Abs(pcy - cy) - by;
+            int row = py * stride;
+            for (int px = x0; px < x1; px++)
+            {
+                float pcx = px + 0.5f;
+                float gdx = pcx - cursorX;
+                float d2 = gdx * gdx + gdy2;
+                if (d2 >= rSq) continue;
+
+                float dx = MathF.Abs(pcx - cx) - bx;
+                float ox = MathF.Max(0f, dx);
+                float oy = MathF.Max(0f, dy);
+                float sdf = MathF.Sqrt(ox * ox + oy * oy) + MathF.Min(0f, MathF.Max(dx, dy)) - r;
+                float cov = Math.Clamp(0.5f - sdf, 0f, 1f);
+                if (cov > 0.002f)
+                {
+                    float t = 1f - MathF.Sqrt(d2) / spotlightRadius;
+                    float falloff = t * MathF.Sqrt(t);
+                    buf[row + px] = BlendPremul(buf[row + px], glowColor, cov * falloff);
+                }
+            }
+        }
+    }
+
+    public void DrawRevealBorder(
+        TrayRect rect,
+        float radius,
+        float strokeWidth,
+        float cursorX,
+        float cursorY,
+        float borderRadius,
+        Rgba8 glowColor)
+    {
+        if (rect.Width <= 0 || rect.Height <= 0 || glowColor.A == 0 || borderRadius <= 1f) return;
+
+        float nearX = Math.Clamp(cursorX, rect.X, rect.Right);
+        float nearY = Math.Clamp(cursorY, rect.Y, rect.Bottom);
+        float ndx = cursorX - nearX;
+        float ndy = cursorY - nearY;
+        float rSq = borderRadius * borderRadius;
+        if (ndx * ndx + ndy * ndy > rSq) return;
+
+        int minX = Math.Max(rect.X - 1, (int)MathF.Floor(cursorX - borderRadius));
+        int minY = Math.Max(rect.Y - 1, (int)MathF.Floor(cursorY - borderRadius));
+        int maxX = Math.Min(rect.Right + 1, (int)MathF.Ceiling(cursorX + borderRadius));
+        int maxY = Math.Min(rect.Bottom + 1, (int)MathF.Ceiling(cursorY + borderRadius));
+        (int x0, int y0, int x1, int y1) = ClipBounds(minX, minY, maxX, maxY);
+        if (x0 >= x1 || y0 >= y1) return;
+
+        float hw = rect.Width * 0.5f;
+        float hh = rect.Height * 0.5f;
+        float cx = rect.X + hw;
+        float cy = rect.Y + hh;
+        float r = Math.Clamp(radius, 0.5f, Math.Min(hw, hh));
+        float bx = hw - r;
+        float by = hh - r;
+        float halfS = MathF.Max(0.5f, strokeWidth) * 0.5f;
+
+        int stride = _main.Width;
+        Span<uint> buf = _main.Pixels;
+
+        for (int py = y0; py < y1; py++)
+        {
+            float pcy = py + 0.5f;
+            float gdy = pcy - cursorY;
+            float gdy2 = gdy * gdy;
+            if (gdy2 >= rSq) continue;
+
+            float dy = MathF.Abs(pcy - cy) - by;
+            int row = py * stride;
+            for (int px = x0; px < x1; px++)
+            {
+                float pcx = px + 0.5f;
+                float gdx = pcx - cursorX;
+                float d2 = gdx * gdx + gdy2;
+                if (d2 >= rSq) continue;
+
+                float dx = MathF.Abs(pcx - cx) - bx;
+                float ox = MathF.Max(0f, dx);
+                float oy = MathF.Max(0f, dy);
+                float sdf = MathF.Sqrt(ox * ox + oy * oy) + MathF.Min(0f, MathF.Max(dx, dy)) - r;
+                float cov = Math.Clamp(halfS + 0.5f - MathF.Abs(sdf + halfS), 0f, 1f);
+                if (cov > 0.002f)
+                {
+                    float t = 1f - MathF.Sqrt(d2) / borderRadius;
+                    float smooth = t * t * (3f - 2f * t);
+                    float falloff = smooth * t;
+                    buf[row + px] = BlendPremul(buf[row + px], glowColor, cov * falloff);
+                }
+            }
+        }
+    }
+
+    public void DrawFluentReveal(
+        TrayRect rect,
+        float radius,
+        float cursorX,
+        float cursorY,
+        bool cursorInside,
+        bool isHovered,
+        VaultTheme theme,
+        int dpi)
+    {
+        if (!cursorInside || rect.Width <= 0 || rect.Height <= 0) return;
+
+        float borderStroke = MathF.Max(1.15f, (dpi / 96f) * 1.25f);
+        float spotR = MathF.Max(LayoutPrimitives.ScaleDip(136, dpi), MathF.Min(rect.Width, rect.Height) * 1.45f);
+        float borderR = isHovered
+            ? MathF.Max(LayoutPrimitives.ScaleDip(128, dpi), MathF.Min(rect.Width, rect.Height) * 1.35f)
+            : LayoutPrimitives.ScaleDip(104, dpi);
+
+        if (isHovered)
+        {
+            Rgba8 baseLift = theme.IsLight ? Rgba8.Rgba(0, 0, 0, 10) : Rgba8.Rgba(255, 255, 255, 14);
+            FillRoundedRect(rect, radius, baseLift);
+            Rgba8 surfGlow = theme.IsLight ? Rgba8.Rgba(0, 0, 0, 30) : Rgba8.Rgba(255, 255, 255, 56);
+            DrawRevealSurface(rect, radius, cursorX, cursorY, spotR, surfGlow);
+        }
+
+        Rgba8 borderGlow = theme.IsLight
+            ? Rgba8.Rgba(18, 22, 32, isHovered ? (byte)175 : (byte)120)
+            : Rgba8.Rgba(255, 255, 255, isHovered ? (byte)228 : (byte)165);
+        DrawRevealBorder(rect, radius, borderStroke, cursorX, cursorY, borderR, borderGlow);
+    }
+
     public void FillCircle(float cx, float cy, float radius, Rgba8 color)
     {
         if (radius <= 0f || color.A == 0) return;

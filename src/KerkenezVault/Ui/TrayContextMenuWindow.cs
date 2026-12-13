@@ -15,6 +15,7 @@ internal sealed unsafe class TrayContextMenuWindow
     private const string WindowClassName = "KerkenezVault_ContextMenu";
     private const uint WM_MOUSELEAVE_CODE = 0x02A3;
     private static readonly nuint TimerRefreshId = 1;
+    private static readonly nuint TimerAnimId = 2;
     private static bool s_classRegistered;
     private static TrayContextMenuWindow? s_active;
 
@@ -24,6 +25,7 @@ internal sealed unsafe class TrayContextMenuWindow
 
     private nint _hwnd;
     private int _dpi = 96;
+    private float? _backdropLuminance;
     private VaultTheme _theme;
     private bool _acrylicActive;
     private FontSet? _fonts;
@@ -32,6 +34,13 @@ internal sealed unsafe class TrayContextMenuWindow
     private ContextHitRegion? _hoverHit;
     private ContextHitRegion? _pressedHit;
     private bool _switchVaultExpanded;
+    private float _switchDrawerAnim;
+    private float _switchDrawerTarget;
+    private long _lastAnimTick;
+    private bool _animTimerRunning;
+    private float _pointerX;
+    private float _pointerY;
+    private bool _pointerInside;
     private bool _mouseTracked;
     private bool _closing;
 
@@ -93,12 +102,6 @@ internal sealed unsafe class TrayContextMenuWindow
         inst._hwnd = hwnd;
         int dpi = (int)Win32Methods.GetDpiForWindow(hwnd);
         inst._dpi = dpi > 0 ? dpi : 96;
-        inst._acrylicActive = LazyWin32.ApplyFrostedFrame(
-            hwnd,
-            inst._theme.IsLight,
-            inst._theme.EnableTransparency,
-            inst._theme.AcrylicGradientAbgr,
-            inst._theme.DwmBorderColorRef);
 
         inst.RebuildLayout();
         var workArea = GetMonitorWorkArea(anchorX, anchorY);
@@ -109,6 +112,18 @@ internal sealed unsafe class TrayContextMenuWindow
             inst._layout.HeightPx,
             workArea,
             LayoutPrimitives.ScaleDip(8, inst._dpi));
+
+        inst._backdropLuminance = BackdropContrastSampler.SampleAverageLuminance(bounds);
+        if (inst._backdropLuminance is float lum)
+        {
+            inst._theme = inst._theme.AdaptForBackdrop(lum);
+        }
+        inst._acrylicActive = LazyWin32.ApplyFrostedFrame(
+            hwnd,
+            inst._theme.IsLight,
+            inst._theme.EnableTransparency,
+            inst._theme.AcrylicGradientAbgr,
+            inst._theme.DwmBorderColorRef);
 
         inst._fonts = FontSet.Create(inst._dpi);
         nint screenDc = Win32Methods.GetDC(0);
@@ -141,6 +156,11 @@ internal sealed unsafe class TrayContextMenuWindow
         if (hwnd != 0)
         {
             _ = Win32Methods.KillTimer(hwnd, TimerRefreshId);
+            if (active._animTimerRunning)
+            {
+                _ = Win32Methods.KillTimer(hwnd, TimerAnimId);
+                active._animTimerRunning = false;
+            }
             _ = Win32Methods.ReleaseCapture();
             _ = Win32Methods.DestroyWindow(hwnd);
         }
@@ -165,7 +185,7 @@ internal sealed unsafe class TrayContextMenuWindow
         int favCount = _coordinator.GetPinnedFavoritesForMenu().Count;
         bool hasToast = !string.IsNullOrEmpty(_coordinator.CurrentToast);
         int profCount = _coordinator.GetProfiles().Count;
-        _layout = ContextMenuLayout.Build(_dpi, _coordinator.IsUnlocked, favCount, hasToast, _switchVaultExpanded, profCount);
+        _layout = ContextMenuLayout.Build(_dpi, _coordinator.IsUnlocked, favCount, hasToast, _switchVaultExpanded, profCount, _switchDrawerAnim);
     }
 
     private void Repaint()
@@ -183,7 +203,10 @@ internal sealed unsafe class TrayContextMenuWindow
             _acrylicActive,
             _dpi,
             _coordinator,
-            _hoverHit);
+            _hoverHit,
+            _pointerX,
+            _pointerY,
+            _pointerInside);
 
         _ = Win32Methods.InvalidateRect(_hwnd, null, false);
     }
@@ -196,7 +219,10 @@ internal sealed unsafe class TrayContextMenuWindow
         bool acrylicActive,
         int dpi,
         VaultCoordinator coordinator,
-        ContextHitRegion? hoverHit)
+        ContextHitRegion? hoverHit,
+        float pointerX = 0f,
+        float pointerY = 0f,
+        bool pointerInside = false)
     {
         int S(int d) => LayoutPrimitives.ScaleDip(d, dpi);
 
@@ -240,8 +266,9 @@ internal sealed unsafe class TrayContextMenuWindow
                 theme.GlassBtnTint,
                 hov ? theme.GlassBtnHoverEdgeAlpha : theme.GlassBtnEdgeAlpha,
                 hov ? theme.GlassBtnHoverCenterAlpha : theme.GlassBtnCenterAlpha,
-                theme.GlassBtnBorder,
+                theme.GlassBtnBorder.WithAlpha((byte)(theme.GlassBtnBorder.A / 3)),
                 theme.TopSheen);
+            canvas.DrawFluentReveal(lockRect, S(5), pointerX, pointerY, pointerInside, hov, theme, dpi);
             canvas.DrawText("Lock", fonts.Micro, theme.TextPrimary, lockRect, Win32Methods.DT_CENTER);
         }
 
@@ -253,8 +280,9 @@ internal sealed unsafe class TrayContextMenuWindow
             theme.GlassBtnTint,
             priHov ? theme.GlassBtnHoverEdgeAlpha : theme.GlassBtnEdgeAlpha,
             priHov ? theme.GlassBtnHoverCenterAlpha : theme.GlassBtnCenterAlpha,
-            theme.GlassBtnBorder,
+            theme.GlassBtnBorder.WithAlpha((byte)(theme.GlassBtnBorder.A / 3)),
             theme.TopSheen);
+        canvas.DrawFluentReveal(layout.PrimaryButtonRect, S(6), pointerX, pointerY, pointerInside, priHov, theme, dpi);
 
         string primaryLabel = coordinator.IsUnlocked ? "Open Vault" : "Unlock Vault";
         var priLeft = new TrayRect(layout.PrimaryButtonRect.X + S(12), layout.PrimaryButtonRect.Y, layout.PrimaryButtonRect.Width - S(84), layout.PrimaryButtonRect.Height);
@@ -264,32 +292,34 @@ internal sealed unsafe class TrayContextMenuWindow
 
         // 3. Quick Utility Stack
         DrawMenuRow(canvas, fonts, theme, layout.QuickGenRect, hoverHit?.Kind == ContextHitKind.QuickGenPassword,
-            "\uE8D7", "Quick Generate Password", string.Empty, S);
+            "\uE8D7", "Quick Generate Password", string.Empty, S, dpi, pointerX, pointerY, pointerInside);
 
         string syncSub = coordinator.IsSyncing ? "Syncing…" : coordinator.FormatLastSyncedRelative();
         DrawMenuRow(canvas, fonts, theme, layout.SyncNowRect, hoverHit?.Kind == ContextHitKind.SyncNow,
-            "\uE895", "Sync Now", syncSub, S);
+            "\uE895", "Sync Now", syncSub, S, dpi, pointerX, pointerY, pointerInside);
 
         bool clipActive = coordinator.Clipboard.HasActiveSecret;
         int clipRem = coordinator.Clipboard.RemainingSeconds;
         string clipTitle = clipActive ? $"Clear Clipboard ({clipRem}s)" : "Clear Clipboard";
         if (clipActive)
         {
+            bool clipHov = hoverHit?.Kind == ContextHitKind.ClearClipboard;
             canvas.FillGlassPill(
                 layout.ClearClipboardRect,
                 S(6),
                 theme.GlassBtnTint,
-                hoverHit?.Kind == ContextHitKind.ClearClipboard ? theme.GlassBtnHoverEdgeAlpha : theme.GlassBtnEdgeAlpha,
-                hoverHit?.Kind == ContextHitKind.ClearClipboard ? theme.GlassBtnHoverCenterAlpha : theme.GlassBtnCenterAlpha,
-                theme.GlassBtnBorder,
+                clipHov ? theme.GlassBtnHoverEdgeAlpha : theme.GlassBtnEdgeAlpha,
+                clipHov ? theme.GlassBtnHoverCenterAlpha : theme.GlassBtnCenterAlpha,
+                theme.GlassBtnBorder.WithAlpha((byte)(theme.GlassBtnBorder.A / 3)),
                 theme.TopSheen);
+            canvas.DrawFluentReveal(layout.ClearClipboardRect, S(6), pointerX, pointerY, pointerInside, clipHov, theme, dpi);
             var cText = new TrayRect(layout.ClearClipboardRect.X + S(10), layout.ClearClipboardRect.Y, layout.ClearClipboardRect.Width - S(20), layout.ClearClipboardRect.Height);
             canvas.DrawText(clipTitle, fonts.Body, theme.TextPrimary, cText, Win32Methods.DT_LEFT);
         }
         else
         {
             DrawMenuRow(canvas, fonts, theme, layout.ClearClipboardRect, hoverHit?.Kind == ContextHitKind.ClearClipboard,
-                "\uED62", clipTitle, "Empty", S, mutedText: true);
+                "\uED62", clipTitle, "Empty", S, dpi, pointerX, pointerY, pointerInside, mutedText: true);
         }
 
         // Conditional Pinned Favorites (strictly unlocked only)
@@ -301,10 +331,7 @@ internal sealed unsafe class TrayContextMenuWindow
                 if (idx >= favs.Count) break;
                 var item = favs[idx];
                 bool rHov = hoverHit?.Kind == ContextHitKind.PinnedQuickCopy && hoverHit.Index == idx;
-                if (rHov)
-                {
-                    canvas.FillRoundedRect(rowRect, S(6), theme.RowHover);
-                }
+                canvas.DrawFluentReveal(rowRect, S(6), pointerX, pointerY, pointerInside, rHov, theme, dpi);
                 var labelRect = new TrayRect(rowRect.X + S(10), rowRect.Y, rowRect.Width - S(64), rowRect.Height);
                 var badgeRect = new TrayRect(rowRect.Right - S(52), rowRect.Y, S(44), rowRect.Height);
                 canvas.DrawText(item.Name, fonts.Small, theme.TextPrimary, labelRect, Win32Methods.DT_LEFT | Win32Methods.DT_END_ELLIPSIS);
@@ -316,10 +343,8 @@ internal sealed unsafe class TrayContextMenuWindow
         canvas.DrawHLine(S(12), layout.WidthPx - S(12), layout.Divider1Y, theme.Divider);
 
         // 5. Switch Vault + Auto-Lock Quick Cycle + Open Config Folder
-        if (hoverHit?.Kind == ContextHitKind.SwitchVaultToggle)
-        {
-            canvas.FillRoundedRect(layout.SwitchVaultRowRect, S(6), theme.RowHover);
-        }
+        bool svHov = hoverHit?.Kind == ContextHitKind.SwitchVaultToggle;
+        canvas.DrawFluentReveal(layout.SwitchVaultRowRect, S(6), pointerX, pointerY, pointerInside, svHov, theme, dpi);
         var svLabelRect = new TrayRect(layout.SwitchVaultRowRect.X + S(10), layout.SwitchVaultRowRect.Y, layout.SwitchVaultValuePillRect.X - layout.SwitchVaultRowRect.X - S(14), layout.SwitchVaultRowRect.Height);
         canvas.DrawText("Switch Vault", fonts.Small, theme.TextSecondary, svLabelRect, Win32Methods.DT_LEFT);
         canvas.FillRoundedRect(layout.SwitchVaultValuePillRect, S(5), theme.SegmentTrack);
@@ -333,6 +358,7 @@ internal sealed unsafe class TrayContextMenuWindow
         {
             canvas.FillRoundedRect(svDrawer, S(6), theme.CardBg);
             canvas.StrokeRoundedRect(svDrawer, S(6), 1f, theme.Divider);
+            canvas.ClipRect = svDrawer;
             var profiles = coordinator.GetProfiles();
             foreach (var (pRow, pIdx) in layout.SwitchVaultProfileRows)
             {
@@ -344,22 +370,18 @@ internal sealed unsafe class TrayContextMenuWindow
                 {
                     canvas.FillRoundedRect(pRow, S(5), theme.SegmentTrack);
                 }
-                else if (pHov)
-                {
-                    canvas.FillRoundedRect(pRow, S(5), theme.RowHover);
-                }
+                canvas.DrawFluentReveal(pRow, S(5), pointerX, pointerY, pointerInside, pHov, theme, dpi);
                 canvas.FillCircle(pRow.X + S(10), pRow.Y + pRow.Height * 0.5f, S(3), isCurrent ? theme.StatusUnlocked : theme.Divider);
                 canvas.DrawText(p.Name, fonts.Micro, isCurrent ? theme.TextPrimary : theme.TextSecondary,
                     new TrayRect(pRow.X + S(18), pRow.Y, pRow.Width - S(72), pRow.Height), Win32Methods.DT_LEFT | Win32Methods.DT_END_ELLIPSIS);
                 canvas.DrawText(VaultCoordinator.FormatProviderBadge(p.ProviderKind), fonts.Micro, isCurrent ? theme.Accent : theme.TextMuted,
                     new TrayRect(pRow.Right - S(52), pRow.Y, S(46), pRow.Height), Win32Methods.DT_RIGHT);
             }
+            canvas.ClipRect = null;
         }
 
-        if (hoverHit?.Kind == ContextHitKind.AutoLockCycle)
-        {
-            canvas.FillRoundedRect(layout.AutoLockRowRect, S(6), theme.RowHover);
-        }
+        bool alHov = hoverHit?.Kind == ContextHitKind.AutoLockCycle;
+        canvas.DrawFluentReveal(layout.AutoLockRowRect, S(6), pointerX, pointerY, pointerInside, alHov, theme, dpi);
         var alLabelRect = new TrayRect(layout.AutoLockRowRect.X + S(10), layout.AutoLockRowRect.Y, layout.AutoLockValuePillRect.X - layout.AutoLockRowRect.X - S(14), layout.AutoLockRowRect.Height);
         canvas.DrawText("Auto-Lock", fonts.Small, theme.TextSecondary, alLabelRect, Win32Methods.DT_LEFT);
         canvas.FillRoundedRect(layout.AutoLockValuePillRect, S(5), theme.SegmentTrack);
@@ -367,7 +389,7 @@ internal sealed unsafe class TrayContextMenuWindow
         canvas.DrawText(coordinator.FormatRetentionShortLabel(), fonts.Micro, theme.TextPrimary, layout.AutoLockValuePillRect, Win32Methods.DT_CENTER);
 
         DrawMenuRow(canvas, fonts, theme, layout.OpenConfigRowRect, hoverHit?.Kind == ContextHitKind.OpenConfigFolder,
-            "\uE8B7", "Open Config Folder", string.Empty, S);
+            "\uE8B7", "Open Config Folder", string.Empty, S, dpi, pointerX, pointerY, pointerInside);
 
         // 6. Divider 2
         canvas.DrawHLine(S(12), layout.WidthPx - S(12), layout.Divider2Y, theme.Divider);
@@ -381,11 +403,13 @@ internal sealed unsafe class TrayContextMenuWindow
 
         // 7. Stationary Footer (Settings + Exit)
         bool setHov = hoverHit?.Kind == ContextHitKind.FooterSettings;
-        canvas.FillRoundedRect(layout.FooterSettingsRect, S(6), setHov ? theme.RowHover : theme.CardBg);
+        canvas.FillRoundedRect(layout.FooterSettingsRect, S(6), theme.CardBg);
+        canvas.DrawFluentReveal(layout.FooterSettingsRect, S(6), pointerX, pointerY, pointerInside, setHov, theme, dpi);
         canvas.DrawText("Settings", fonts.Small, theme.TextPrimary, layout.FooterSettingsRect, Win32Methods.DT_CENTER);
 
         bool exitHov = hoverHit?.Kind == ContextHitKind.FooterExit;
         canvas.FillRoundedRect(layout.FooterExitRect, S(6), exitHov ? theme.DangerHoverBg : theme.CardBg);
+        canvas.DrawFluentReveal(layout.FooterExitRect, S(6), pointerX, pointerY, pointerInside, exitHov, theme, dpi);
         canvas.DrawText("Exit", fonts.Small, exitHov ? theme.DangerText : theme.TextSecondary, layout.FooterExitRect, Win32Methods.DT_CENTER);
     }
 
@@ -399,12 +423,13 @@ internal sealed unsafe class TrayContextMenuWindow
         string title,
         string rightHint,
         Func<int, int> S,
+        int dpi,
+        float pointerX,
+        float pointerY,
+        bool pointerInside,
         bool mutedText = false)
     {
-        if (hovered)
-        {
-            canvas.FillRoundedRect(rect, S(6), theme.RowHover);
-        }
+        canvas.DrawFluentReveal(rect, S(6), pointerX, pointerY, pointerInside, hovered, theme, dpi);
         var iconRect = new TrayRect(rect.X + S(10), rect.Y, S(18), rect.Height);
         canvas.DrawText(iconGlyph, fonts.IconSm, mutedText ? theme.TextMuted : theme.TextSecondary, iconRect, Win32Methods.DT_LEFT);
 
@@ -470,9 +495,8 @@ internal sealed unsafe class TrayContextMenuWindow
 
             case ContextHitKind.SwitchVaultToggle:
                 _switchVaultExpanded = !_switchVaultExpanded;
-                RebuildLayout();
-                ResizeWindowToLayout();
-                Repaint();
+                _switchDrawerTarget = _switchVaultExpanded ? 1f : 0f;
+                EnsureAnimTimerRunning();
                 break;
 
             case ContextHitKind.SwitchVaultProfile:
@@ -482,9 +506,8 @@ internal sealed unsafe class TrayContextMenuWindow
                 {
                     _ = _coordinator.SwitchProfile(profiles[hit.Index].Id);
                     _switchVaultExpanded = false;
-                    RebuildLayout();
-                    ResizeWindowToLayout();
-                    Repaint();
+                    _switchDrawerTarget = 0f;
+                    EnsureAnimTimerRunning();
                 }
                 break;
             }
@@ -512,11 +535,49 @@ internal sealed unsafe class TrayContextMenuWindow
         }
     }
 
+    private void EnsureAnimTimerRunning()
+    {
+        if (_hwnd != 0 && !_animTimerRunning)
+        {
+            _lastAnimTick = Environment.TickCount64;
+            _animTimerRunning = Win32Methods.SetTimer(_hwnd, TimerAnimId, 16, 0) != 0;
+        }
+    }
+
+    private void StepAnimations()
+    {
+        long now = Environment.TickCount64;
+        float dtMs = Math.Clamp(now - _lastAnimTick, 1, 100);
+        _lastAnimTick = now;
+
+        float step = dtMs / 170f;
+        if (_switchDrawerAnim < _switchDrawerTarget)
+        {
+            _switchDrawerAnim = MathF.Min(_switchDrawerTarget, _switchDrawerAnim + step);
+        }
+        else if (_switchDrawerAnim > _switchDrawerTarget)
+        {
+            _switchDrawerAnim = MathF.Max(_switchDrawerTarget, _switchDrawerAnim - step);
+        }
+
+        if (MathF.Abs(_switchDrawerAnim - _switchDrawerTarget) < 0.005f)
+        {
+            _switchDrawerAnim = _switchDrawerTarget;
+            if (_animTimerRunning && _hwnd != 0)
+            {
+                _ = Win32Methods.KillTimer(_hwnd, TimerAnimId);
+                _animTimerRunning = false;
+            }
+        }
+
+        RebuildLayout();
+        ResizeWindowToLayout();
+        Repaint();
+    }
+
     private void ResizeWindowToLayout()
     {
         if (_hwnd == 0) return;
-        var pt = new Win32Methods.POINT();
-        _ = Win32Methods.GetCursorPos(&pt);
         _ = Win32Methods.SetWindowPos(_hwnd, 0, 0, 0, _layout.WidthPx, _layout.HeightPx,
             Win32Methods.SWP_NOMOVE | Win32Methods.SWP_NOZORDER | Win32Methods.SWP_NOACTIVATE);
     }
@@ -571,7 +632,7 @@ internal sealed unsafe class TrayContextMenuWindow
                 nint hdc = Win32Methods.BeginPaint(hwnd, &ps);
                 if (inst._canvas is not null && inst._fonts is not null)
                 {
-                    RenderContextMenu(inst._canvas, inst._fonts, inst._theme, inst._layout, inst._acrylicActive, inst._dpi, inst._coordinator, inst._hoverHit);
+                    RenderContextMenu(inst._canvas, inst._fonts, inst._theme, inst._layout, inst._acrylicActive, inst._dpi, inst._coordinator, inst._hoverHit, inst._pointerX, inst._pointerY, inst._pointerInside);
                     _ = Win32Methods.BitBlt(hdc, 0, 0, inst._canvas.Width, inst._canvas.Height, inst._canvas.Hdc, 0, 0, Win32Methods.SRCCOPY);
                 }
                 _ = Win32Methods.EndPaint(hwnd, &ps);
@@ -593,18 +654,18 @@ internal sealed unsafe class TrayContextMenuWindow
 
                 int mx = Win32Methods.GET_X_LPARAM(lParam);
                 int my = Win32Methods.GET_Y_LPARAM(lParam);
-                var nextHover = inst._layout.HitTest(mx, my);
-                if (nextHover != inst._hoverHit)
-                {
-                    inst._hoverHit = nextHover;
-                    _ = Win32Methods.InvalidateRect(hwnd, null, false);
-                }
+                inst._pointerX = mx;
+                inst._pointerY = my;
+                inst._pointerInside = true;
+                inst._hoverHit = inst._layout.HitTest(mx, my);
+                _ = Win32Methods.InvalidateRect(hwnd, null, false);
                 return 0;
             }
 
             case WM_MOUSELEAVE_CODE:
                 inst._mouseTracked = false;
-                if (inst._hoverHit is not null)
+                inst._pointerInside = false;
+                if (inst._hoverHit is not null || true)
                 {
                     inst._hoverHit = null;
                     _ = Win32Methods.InvalidateRect(hwnd, null, false);
@@ -656,6 +717,15 @@ internal sealed unsafe class TrayContextMenuWindow
                 break;
 
             case Win32Methods.WM_TIMER:
+                if (wParam == TimerAnimId)
+                {
+                    inst.StepAnimations();
+                    return 0;
+                }
+                inst.RebuildLayout();
+                inst.Repaint();
+                return 0;
+
             case Win32Methods.WM_APP + 51:
                 inst.RebuildLayout();
                 inst.Repaint();

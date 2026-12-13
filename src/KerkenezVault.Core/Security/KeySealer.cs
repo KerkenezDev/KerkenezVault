@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using KerkenezVault.Core.Config;
 
 namespace KerkenezVault.Core.Security;
 
@@ -119,11 +120,33 @@ public sealed class KeySealer : IKeySealer
         _sealedPinPath = Path.Combine(dataDir, "sealed_pin.json");
         _sealedUnsafePath = Path.Combine(dataDir, "sealed_unsafe.json");
         _pinStatePath = Path.Combine(dataDir, "pin_state.json");
-        _keyName = string.IsNullOrWhiteSpace(keyNameSuffix) ? DefaultKeyName : $"{DefaultKeyName}_{keyNameSuffix}";
+        _keyName = ComputeScopedKeyName(dataDir, keyNameSuffix);
         _pinMemoryKiB = pinMemoryKiB;
         _pinIterations = pinIterations;
         _pinParallelism = pinParallelism;
         _consentPrompt = consentPrompt ?? NativeSecurityApi.RequestWindowsHelloVerification;
+    }
+
+    internal string EffectiveKeyName => _keyName;
+
+    internal static string ComputeScopedKeyName(string dataDir, string? keyNameSuffix)
+    {
+        string baseName = string.IsNullOrWhiteSpace(keyNameSuffix) ? DefaultKeyName : $"{DefaultKeyName}_{keyNameSuffix}";
+        string fullData = Path.GetFullPath(dataDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        string fullDefault = Path.GetFullPath(VaultPaths.DefaultDataDirectory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+        bool isProductionDataDir =
+            string.Equals(fullData, fullDefault, StringComparison.OrdinalIgnoreCase) ||
+            fullData.StartsWith(fullDefault + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+
+        if (isProductionDataDir)
+        {
+            return baseName;
+        }
+
+        byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(fullData.ToUpperInvariant()));
+        string dirHash = Convert.ToHexString(hash.AsSpan(0, 6)).ToLowerInvariant();
+        return $"{baseName}_dir_{dirHash}";
     }
 
     public bool HasSealedKey =>
@@ -354,6 +377,16 @@ public sealed class KeySealer : IKeySealer
                 if (secStatus == unchecked((int)0x80090036))
                 {
                     return new UnsealResult(UnsealStatus.Cancelled, null, true, MaxPinAttempts, "Windows Hello verification cancelled.");
+                }
+                // NTE_BAD_KEYSET = unchecked((int)0x80090016): persisted TPM/Passport key missing; clear stale sealed metadata so user can auto-re-seal
+                if (secStatus == unchecked((int)0x80090016))
+                {
+                    SecureDeleteFile(_sealedHelloPath);
+                    if (ReadSealedFile(_sealedPath)?.Mode == AuthMode.WindowsHello)
+                    {
+                        SecureDeleteFile(_sealedPath);
+                    }
+                    return new UnsealResult(UnsealStatus.NoSealedKey, null, true, MaxPinAttempts, "Windows Hello TPM key is missing (0x80090016). Enter Master Password once to re-seal Windows Hello.");
                 }
                 return new UnsealResult(UnsealStatus.HardwareUnavailable, null, true, MaxPinAttempts, $"Hardware KSP unwrap failed (0x{secStatus:X8}).");
             }

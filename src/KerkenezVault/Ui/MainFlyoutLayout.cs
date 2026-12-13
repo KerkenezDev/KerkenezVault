@@ -236,6 +236,7 @@ public sealed class MainFlyoutLayout
     public TrayRect? FilterBtnRect { get; init; }
     public TrayRect? FolderSelectorRect { get; init; }
     public TrayRect? FolderDropdownRect { get; init; }
+    public TrayRect? FolderListViewportRect { get; init; }
     public TrayRect? FolderScrollbarTrackRect { get; init; }
     public TrayRect? FolderScrollbarThumbRect { get; init; }
     public IReadOnlyList<(TrayRect Rect, int OptionIndex)> FolderDropdownRows { get; init; } = Array.Empty<(TrayRect, int)>();
@@ -250,6 +251,9 @@ public sealed class MainFlyoutLayout
     public IReadOnlyList<VaultCardLayout> VisibleCards { get; init; } = Array.Empty<VaultCardLayout>();
     public TrayRect? AddItemFabRect { get; init; }
     public TrayRect? AutoTypeBannerRect { get; init; }
+    public float MaxScrollPx { get; init; }
+    public float MaxFolderScrollPx { get; init; }
+    public float MaxSettingsScrollPx { get; init; }
 
     // More action sheet
     public TrayRect? MoreSheetRect { get; init; }
@@ -313,7 +317,13 @@ public sealed class MainFlyoutLayout
         bool showKeePassOnboarding = false,
         bool hasKeePassKeyFile = false,
         bool hasConflictOverlay = false,
-        bool hasSealedPin = false)
+        bool hasSealedPin = false,
+        float? scrollPixelOffset = null,
+        float? folderScrollPixelOffset = null,
+        float? settingsScrollPixelOffset = null,
+        float? folderDropdownAnim = null,
+        float? allItemsAnim = null,
+        float? moreSheetAnim = null)
     {
         int S(int dip) => LayoutPrimitives.ScaleDip(dip, dpi);
 
@@ -378,7 +388,7 @@ public sealed class MainFlyoutLayout
         TrayRect? kpCard = null, kpPath = null, kpBrowse = null, kpKey = null, kpKeyClr = null, kpPwd = null, kpCreate = null, kpOpen = null, kpAlt = null;
         TrayRect? conflictCard = null, conflictReload = null, conflictSaveCopy = null, conflictOverwrite = null;
         TrayRect? authCard = null, authInput = null, authPinInput = null, authCta = null, authAltCta = null, authFallbackKindToggle = null, authFallbackSubmit = null, authSignOut = null;
-        TrayRect? searchBox = null, searchClear = null, filterBtn = null, folderSel = null, folderDropdownRect = null, folderScrollTrack = null, folderScrollThumb = null, folderCreateRow = null, folderPromptCard = null, folderPromptInput = null, folderPromptSave = null, folderPromptCancel = null, allItemsHdr = null, listViewport = null, addFab = null;
+        TrayRect? searchBox = null, searchClear = null, filterBtn = null, folderSel = null, folderDropdownRect = null, folderListViewport = null, folderScrollTrack = null, folderScrollThumb = null, folderCreateRow = null, folderPromptCard = null, folderPromptInput = null, folderPromptSave = null, folderPromptCancel = null, allItemsHdr = null, listViewport = null, addFab = null;
         var folderRows = new List<(TrayRect, int)>();
         var folderRenameRows = new List<(TrayRect, int)>();
         var visibleCards = new List<VaultCardLayout>();
@@ -389,6 +399,22 @@ public sealed class MainFlyoutLayout
         var genControls = new List<(FlyoutHitKind, string, string, bool?, TrayRect, TrayRect?, TrayRect?)>();
         var settingsRows = new List<(FlyoutHitKind, string, string, bool?, TrayRect)>();
         int maxSettingsScrollOffset = 0;
+        float maxScrollPx = 0f, maxFolderScrollPx = 0f, maxSettingsScrollPx = 0f;
+
+        static TrayRect? ClipTo(TrayRect r, TrayRect clip)
+        {
+            int x0 = Math.Max(r.X, clip.X);
+            int y0 = Math.Max(r.Y, clip.Y);
+            int x1 = Math.Min(r.Right, clip.Right);
+            int y1 = Math.Min(r.Bottom, clip.Bottom);
+            return x1 > x0 && y1 > y0 ? new TrayRect(x0, y0, x1 - x0, y1 - y0) : null;
+        }
+        static float EaseOutCubic(float t)
+        {
+            float c = Math.Clamp(t, 0f, 1f);
+            float inv = 1f - c;
+            return 1f - inv * inv * inv;
+        }
 
         if (activeTab == MainFlyoutTab.Vault)
         {
@@ -611,24 +637,38 @@ public sealed class MainFlyoutLayout
                 vy += S(26) + S(6);
 
                 int vaultBottom = autoTypeBanner!.Value.Y - S(4);
-                listViewport = new TrayRect(padX, vy, innerW, Math.Max(0, vaultBottom - vy));
+                int fullListH = Math.Max(0, vaultBottom - vy);
+                float effAllItemsAnim = Math.Clamp(allItemsAnim ?? (allItemsCollapsed ? 0f : 1f), 0f, 1f);
+                float listAnimEased = EaseOutCubic(allItemsCollapsed ? Math.Min(effAllItemsAnim, 1f) : effAllItemsAnim);
+                int animatedListH = allItemsCollapsed && effAllItemsAnim <= 0.005f
+                    ? 0
+                    : (int)MathF.Round(fullListH * listAnimEased);
+                listViewport = new TrayRect(padX, vy, innerW, animatedListH);
 
-                if (!allItemsCollapsed && listViewport.Value.Height > S(30))
+                if (itemCount > 0 && fullListH > S(30) && listViewport.Value.Height > S(6))
                 {
                     int cardH = S(56);
                     int cardGap = S(6);
                     int stride = cardH + cardGap;
-                    int maxCards = Math.Max(1, listViewport.Value.Height / stride);
-                    int end = Math.Min(itemCount, scrollOffset + maxCards);
+                    int totalContentH = itemCount * cardH + Math.Max(0, itemCount - 1) * cardGap;
+                    maxScrollPx = Math.Max(0f, totalContentH - fullListH);
+                    float effScrollPx = scrollPixelOffset.HasValue
+                        ? Math.Clamp(scrollPixelOffset.Value, 0f, maxScrollPx)
+                        : Math.Clamp(scrollOffset * (float)stride, 0f, maxScrollPx);
+                    int scrollPxInt = (int)MathF.Round(effScrollPx);
+
+                    int firstIdx = Math.Max(0, scrollPxInt / stride);
+                    int lastIdx = Math.Min(itemCount - 1, (scrollPxInt + listViewport.Value.Height) / stride + 1);
 
                     int actSz = S(26);
                     int actGap = S(4);
                     int avSz = S(32);
 
-                    for (int idx = scrollOffset; idx < end; idx++)
+                    for (int idx = firstIdx; idx <= lastIdx; idx++)
                     {
-                        int vis = idx - scrollOffset;
-                        int cy = vy + vis * stride;
+                        int cy = vy + idx * stride - scrollPxInt;
+                        if (cy >= listViewport.Value.Bottom || cy + cardH <= listViewport.Value.Y) continue;
+
                         var card = new TrayRect(padX, cy, innerW, cardH);
                         var av = new TrayRect(card.X + S(10), card.Y + (cardH - avSz) / 2, avSz, avSz);
 
@@ -639,27 +679,44 @@ public sealed class MainFlyoutLayout
                         var totpR = new TrayRect(userR.X - actSz - actGap, ay, actSz, actSz);
 
                         visibleCards.Add(new VaultCardLayout(card, av, userR, passR, totpR, moreR, idx));
-                        hits.Add(new FlyoutHitRegion(FlyoutHitKind.ItemCard, card, idx));
-                        hits.Add(new FlyoutHitRegion(FlyoutHitKind.ItemCopyTotp, totpR, idx));
-                        hits.Add(new FlyoutHitRegion(FlyoutHitKind.ItemCopyUser, userR, idx));
-                        hits.Add(new FlyoutHitRegion(FlyoutHitKind.ItemCopyPass, passR, idx));
-                        hits.Add(new FlyoutHitRegion(FlyoutHitKind.ItemMoreMenu, moreR, idx));
+
+                        if (ClipTo(card, listViewport.Value) is { } hitCard)
+                        {
+                            hits.Add(new FlyoutHitRegion(FlyoutHitKind.ItemCard, hitCard, idx));
+                        }
+                        if (ClipTo(totpR, listViewport.Value) is { } hitTotp)
+                        {
+                            hits.Add(new FlyoutHitRegion(FlyoutHitKind.ItemCopyTotp, hitTotp, idx));
+                        }
+                        if (ClipTo(userR, listViewport.Value) is { } hitUser)
+                        {
+                            hits.Add(new FlyoutHitRegion(FlyoutHitKind.ItemCopyUser, hitUser, idx));
+                        }
+                        if (ClipTo(passR, listViewport.Value) is { } hitPass)
+                        {
+                            hits.Add(new FlyoutHitRegion(FlyoutHitKind.ItemCopyPass, hitPass, idx));
+                        }
+                        if (ClipTo(moreR, listViewport.Value) is { } hitMore)
+                        {
+                            hits.Add(new FlyoutHitRegion(FlyoutHitKind.ItemMoreMenu, hitMore, idx));
+                        }
                     }
                 }
 
                 // Floating scrollable folder dropdown overlay (pushed after cards so clicks win over cards)
-                if (folderDropdownOpen && folderOptionCount > 0)
+                float effFolderAnim = Math.Clamp(folderDropdownAnim ?? (folderDropdownOpen ? 1f : 0f), 0f, 1f);
+                float folderAnimEased = EaseOutCubic(effFolderAnim);
+                if ((folderDropdownOpen || effFolderAnim > 0.005f) && folderOptionCount > 0 && folderAnimEased > 0.005f)
                 {
                     int visFolders = Math.Min(folderOptionCount, MaxVisibleFolderRows);
-                    int maxFolderScroll = Math.Max(0, folderOptionCount - visFolders);
-                    int clampedFolderScroll = Math.Clamp(folderScrollOffset, 0, maxFolderScroll);
-
                     int dropPad = S(4);
                     int fRowH = S(28);
                     int fRowGap = S(2);
+                    int fStride = fRowH + fRowGap;
                     int createRowH = S(28);
                     int listH = visFolders * fRowH + Math.Max(0, visFolders - 1) * fRowGap;
-                    int dropH = dropPad * 2 + listH + S(6) + createRowH;
+                    int fullDropH = dropPad * 2 + listH + S(6) + createRowH;
+                    int dropH = Math.Max(1, (int)MathF.Round(fullDropH * folderAnimEased));
                     int dropY = folderSel.Value.Bottom + S(3);
 
                     folderDropdownRect = new TrayRect(padX, dropY, innerW, dropH);
@@ -668,27 +725,48 @@ public sealed class MainFlyoutLayout
                     bool needsScrollbar = folderOptionCount > visFolders;
                     int scrollColW = needsScrollbar ? S(10) : 0;
                     int rowW = innerW - dropPad * 2 - scrollColW;
-                    int ry = dropY + dropPad;
 
-                    for (int i = 0; i < visFolders; i++)
+                    int totalFoldersH = folderOptionCount * fRowH + Math.Max(0, folderOptionCount - 1) * fRowGap;
+                    maxFolderScrollPx = Math.Max(0f, totalFoldersH - listH);
+                    float effFolderPx = folderScrollPixelOffset.HasValue
+                        ? Math.Clamp(folderScrollPixelOffset.Value, 0f, maxFolderScrollPx)
+                        : Math.Clamp(folderScrollOffset * (float)fStride, 0f, maxFolderScrollPx);
+                    int folderPxInt = (int)MathF.Round(effFolderPx);
+
+                    int listTopY = dropY + dropPad;
+                    int clippedListH = Math.Max(0, Math.Min(listH, folderDropdownRect.Value.Bottom - dropPad - listTopY));
+                    folderListViewport = new TrayRect(padX + dropPad, listTopY, innerW - dropPad * 2, clippedListH);
+
+                    int firstOpt = Math.Max(0, folderPxInt / fStride);
+                    int lastOpt = Math.Min(folderOptionCount - 1, (folderPxInt + listH) / fStride + 1);
+                    int slideOffsetY = (int)MathF.Round((1f - folderAnimEased) * S(8));
+
+                    for (int optIdx = firstOpt; optIdx <= lastOpt; optIdx++)
                     {
-                        int optIdx = clampedFolderScroll + i;
+                        int ry = listTopY + optIdx * fStride - folderPxInt - slideOffsetY;
+                        if (ry >= folderListViewport.Value.Bottom || ry + fRowH <= folderListViewport.Value.Y) continue;
+
                         bool canRename = canRenameFolderOption is not null && canRenameFolderOption(optIdx);
                         int renameW = canRename ? S(26) : 0;
                         int renameGap = canRename ? S(4) : 0;
                         var fr = new TrayRect(padX + dropPad, ry, rowW - renameW - renameGap, fRowH);
                         folderRows.Add((fr, optIdx));
-                        hits.Add(new FlyoutHitRegion(FlyoutHitKind.FolderOption, fr, optIdx));
+                        if (folderAnimEased > 0.25f && ClipTo(fr, folderListViewport.Value) is { } hitFr)
+                        {
+                            hits.Add(new FlyoutHitRegion(FlyoutHitKind.FolderOption, hitFr, optIdx));
+                        }
                         if (canRename)
                         {
                             var rr = new TrayRect(fr.Right + renameGap, ry, renameW, fRowH);
                             folderRenameRows.Add((rr, optIdx));
-                            hits.Add(new FlyoutHitRegion(FlyoutHitKind.FolderRenamePill, rr, optIdx));
+                            if (folderAnimEased > 0.25f && ClipTo(rr, folderListViewport.Value) is { } hitRr)
+                            {
+                                hits.Add(new FlyoutHitRegion(FlyoutHitKind.FolderRenamePill, hitRr, optIdx));
+                            }
                         }
-                        ry += fRowH + fRowGap;
                     }
 
-                    if (needsScrollbar)
+                    if (needsScrollbar && folderAnimEased > 0.4f)
                     {
                         int trackX = folderDropdownRect.Value.Right - dropPad - S(5);
                         int trackY = dropY + dropPad + S(2);
@@ -697,13 +775,21 @@ public sealed class MainFlyoutLayout
 
                         int thumbH = Math.Max(S(20), (int)MathF.Round(trackH * ((float)visFolders / folderOptionCount)));
                         int maxThumbTravel = Math.Max(0, trackH - thumbH);
-                        int thumbY = trackY + (maxFolderScroll > 0 ? (int)MathF.Round(maxThumbTravel * ((float)clampedFolderScroll / maxFolderScroll)) : 0);
+                        float frac = maxFolderScrollPx > 0f ? effFolderPx / maxFolderScrollPx : 0f;
+                        int thumbY = trackY + (int)MathF.Round(maxThumbTravel * frac);
                         folderScrollThumb = new TrayRect(trackX, thumbY, S(4), thumbH);
                         hits.Add(new FlyoutHitRegion(FlyoutHitKind.FolderScrollbarTrack, folderScrollTrack.Value));
                     }
 
-                    folderCreateRow = new TrayRect(padX + dropPad, dropY + dropPad + listH + S(6), innerW - dropPad * 2, createRowH);
-                    hits.Add(new FlyoutHitRegion(FlyoutHitKind.FolderCreateRow, folderCreateRow.Value));
+                    var rawCreate = new TrayRect(padX + dropPad, dropY + dropPad + listH + S(6) - slideOffsetY, innerW - dropPad * 2, createRowH);
+                    if (ClipTo(rawCreate, folderDropdownRect.Value) is { } clippedCreate)
+                    {
+                        folderCreateRow = rawCreate;
+                        if (folderAnimEased > 0.35f)
+                        {
+                            hits.Add(new FlyoutHitRegion(FlyoutHitKind.FolderCreateRow, clippedCreate));
+                        }
+                    }
                 }
 
                 // Floating circular '+' FAB in bottom-right of Vault area (pushed AFTER cards so clicks always win)
@@ -711,7 +797,9 @@ public sealed class MainFlyoutLayout
                 addFab = new TrayRect(contentRect.Right - fabSz - S(6), vaultBottom - fabSz - S(4), fabSz, fabSz);
                 hits.Add(new FlyoutHitRegion(FlyoutHitKind.AddItemFab, addFab.Value));
 
-                if (hasMoreSheet)
+                float effMoreAnim = Math.Clamp(moreSheetAnim ?? (hasMoreSheet ? 1f : 0f), 0f, 1f);
+                float moreEased = EaseOutCubic(effMoreAnim);
+                if ((hasMoreSheet || effMoreAnim > 0.005f) && moreEased > 0.005f)
                 {
                     hits.Add(new FlyoutHitRegion(FlyoutHitKind.MoreActionBackdrop, contentRect));
                     int rowCnt = 7 + (moreSheetHasTotp ? 1 : 0) + (moreSheetHasUrl ? 1 : 0);
@@ -719,14 +807,20 @@ public sealed class MainFlyoutLayout
                     int sRowGap = S(3);
                     int sh = S(14) + rowCnt * sRowH + Math.Max(0, rowCnt - 1) * sRowGap;
                     int sw = S(226);
-                    moreSheet = new TrayRect(contentRect.Right - sw, Math.Max(contentRect.Y + S(12), vaultBottom - sh - S(8)), sw, sh);
+                    int finalY = Math.Max(contentRect.Y + S(12), vaultBottom - sh - S(8));
+                    int slideUpY = (int)MathF.Round((1f - moreEased) * S(24));
+                    int animH = Math.Max(1, (int)MathF.Round(sh * (0.35f + 0.65f * moreEased)));
+                    moreSheet = new TrayRect(contentRect.Right - sw, finalY + (sh - animH) + slideUpY, sw, animH);
 
                     int sy = moreSheet.Value.Y + S(7);
                     void AddMoreRow(FlyoutHitKind k, string lbl)
                     {
                         var rr = new TrayRect(moreSheet.Value.X + S(8), sy, moreSheet.Value.Width - S(16), sRowH);
                         moreSheetRows.Add((k, lbl, rr));
-                        hits.Add(new FlyoutHitRegion(k, rr));
+                        if (ClipTo(rr, moreSheet.Value) is { } clippedRow)
+                        {
+                            hits.Add(new FlyoutHitRegion(k, clippedRow));
+                        }
                         sy += sRowH + sRowGap;
                     }
                     AddMoreRow(FlyoutHitKind.MoreActionAutoType, "Auto-Type Sequence");
@@ -824,26 +918,13 @@ public sealed class MainFlyoutLayout
             {
                 AddToggleRow(FlyoutHitKind.GenTotpAlgCycle, "Algorithm");
                 AddToggleRow(FlyoutHitKind.GenTotpDigitsToggle, "Digits");
-                if (hasConflictOverlay)
-                {
-                    conflictCard = new TrayRect(padX + S(6), contentRect.Y + S(42), innerW - S(12), S(236));
-                    int cx = conflictCard.Value.X + S(14);
-                    int cw = conflictCard.Value.Width - S(28);
-                    int cy = conflictCard.Value.Y + S(82);
-                    conflictReload = new TrayRect(cx, cy, cw, S(36));
-                    conflictSaveCopy = new TrayRect(cx, cy + S(44), cw, S(36));
-                    conflictOverwrite = new TrayRect(cx, cy + S(88), cw, S(36));
-                    hits.Add(new FlyoutHitRegion(FlyoutHitKind.ConflictReload, conflictReload.Value));
-                    hits.Add(new FlyoutHitRegion(FlyoutHitKind.ConflictSaveCopy, conflictSaveCopy.Value));
-                    hits.Add(new FlyoutHitRegion(FlyoutHitKind.ConflictOverwrite, conflictOverwrite.Value));
-                }
             }
         }
         else if (activeTab == MainFlyoutTab.Settings)
         {
-            int sy = contentRect.Y;
             int rowH = S(28);
             int rowGap = S(4);
+            int stride = rowH + rowGap;
             (FlyoutHitKind Kind, string Label)[] defs =
             [
                 (FlyoutHitKind.SetProfileSwitchCycle, "Vault Profile"),
@@ -872,29 +953,25 @@ public sealed class MainFlyoutLayout
                 (FlyoutHitKind.SetOpenConfigFolder, "Open Config Folder")
             ];
 
-            int maxRows = Math.Max(1, (contentRect.Height + rowGap) / (rowH + rowGap));
+            int maxRows = Math.Max(1, (contentRect.Height + rowGap) / stride);
             maxSettingsScrollOffset = Math.Max(0, defs.Length - maxRows);
-            int start = Math.Clamp(settingsScrollOffset, 0, maxSettingsScrollOffset);
-            for (int i = start; i < defs.Length; i++)
+            int totalSettingsH = defs.Length * rowH + Math.Max(0, defs.Length - 1) * rowGap;
+            maxSettingsScrollPx = Math.Max(0f, totalSettingsH - contentRect.Height);
+            float effSetPx = settingsScrollPixelOffset.HasValue
+                ? Math.Clamp(settingsScrollPixelOffset.Value, 0f, maxSettingsScrollPx)
+                : Math.Clamp(settingsScrollOffset * (float)stride, 0f, maxSettingsScrollPx);
+            int setPxInt = (int)MathF.Round(effSetPx);
+
+            for (int i = 0; i < defs.Length; i++)
             {
-                if (sy + rowH > contentRect.Bottom) break;
+                int sy = contentRect.Y + i * stride - setPxInt;
+                if (sy >= contentRect.Bottom || sy + rowH <= contentRect.Y) continue;
                 var (kind, label) = defs[i];
                 var r = new TrayRect(padX, sy, innerW, rowH);
                 settingsRows.Add((kind, label, string.Empty, null, r));
-                hits.Add(new FlyoutHitRegion(kind, r));
-                sy += rowH + rowGap;
-                if (hasConflictOverlay)
+                if (ClipTo(r, contentRect) is { } hitR)
                 {
-                    conflictCard = new TrayRect(padX + S(6), contentRect.Y + S(42), innerW - S(12), S(236));
-                    int cx = conflictCard.Value.X + S(14);
-                    int cw = conflictCard.Value.Width - S(28);
-                    int cy = conflictCard.Value.Y + S(82);
-                    conflictReload = new TrayRect(cx, cy, cw, S(36));
-                    conflictSaveCopy = new TrayRect(cx, cy + S(44), cw, S(36));
-                    conflictOverwrite = new TrayRect(cx, cy + S(88), cw, S(36));
-                    hits.Add(new FlyoutHitRegion(FlyoutHitKind.ConflictReload, conflictReload.Value));
-                    hits.Add(new FlyoutHitRegion(FlyoutHitKind.ConflictSaveCopy, conflictSaveCopy.Value));
-                    hits.Add(new FlyoutHitRegion(FlyoutHitKind.ConflictOverwrite, conflictOverwrite.Value));
+                    hits.Add(new FlyoutHitRegion(kind, hitR));
                 }
             }
         }
@@ -953,6 +1030,7 @@ public sealed class MainFlyoutLayout
             FilterBtnRect = filterBtn,
             FolderSelectorRect = folderSel,
             FolderDropdownRect = folderDropdownRect,
+            FolderListViewportRect = folderListViewport,
             FolderScrollbarTrackRect = folderScrollTrack,
             FolderScrollbarThumbRect = folderScrollThumb,
             FolderDropdownRows = folderRows,
@@ -967,6 +1045,9 @@ public sealed class MainFlyoutLayout
             VisibleCards = visibleCards,
             AddItemFabRect = addFab,
             AutoTypeBannerRect = autoTypeBanner,
+            MaxScrollPx = maxScrollPx,
+            MaxFolderScrollPx = maxFolderScrollPx,
+            MaxSettingsScrollPx = maxSettingsScrollPx,
             MoreSheetRect = moreSheet,
             MoreSheetRows = moreSheetRows,
             GenSubTrackRect = genSubTrack,

@@ -10,7 +10,7 @@ namespace KerkenezVault.Core.Config;
 
 public enum ThemePreference
 {
-    DarkTintedGlass = 0,
+    Dark = 0,
     System = 1,
     Light = 2
 }
@@ -73,7 +73,7 @@ public sealed class VaultConfig
     public int ClipboardAutoClearSeconds { get; set; } = 25;
     public int UiResumeGraceSeconds { get; set; } = 60;
     public string GlobalHotkey { get; set; } = "Ctrl+Alt+V";
-    public ThemePreference Theme { get; set; } = ThemePreference.DarkTintedGlass;
+    public ThemePreference Theme { get; set; } = ThemePreference.Dark;
     public bool StartWithWindows { get; set; } = false;
     public bool IncludeSecureNotes { get; set; } = false;
     public string? CustomBitwardenDataJsonPath { get; set; }

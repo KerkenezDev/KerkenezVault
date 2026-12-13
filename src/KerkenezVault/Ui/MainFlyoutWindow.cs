@@ -65,6 +65,7 @@ internal sealed unsafe class MainFlyoutWindow
     private int _anchorY;
     private nint _hwnd;
     private int _dpi = 96;
+    private float? _backdropLuminance;
     private VaultTheme _theme;
     private bool _acrylicActive;
     private FontSet? _fonts;
@@ -121,7 +122,22 @@ internal sealed unsafe class MainFlyoutWindow
     private int _scrollOffset;
     private int _folderScrollOffset;
     private int _settingsScrollOffset;
+    private float _scrollPx;
+    private float _targetScrollPx;
+    private float _folderScrollPx;
+    private float _targetFolderScrollPx;
+    private float _settingsScrollPx;
+    private float _targetSettingsScrollPx;
+    private float _folderDropdownAnim;
+    private float _folderDropdownTarget;
+    private float _allItemsAnim = 1f;
+    private float _allItemsTarget = 1f;
+    private float _moreSheetAnim;
+    private float _moreSheetTarget;
     private int _lastPointerY;
+    private float _pointerX;
+    private float _pointerY;
+    private bool _pointerInside;
     private VaultItemSummary? _moreSheetItem;
 
     // Generator state
@@ -215,6 +231,8 @@ internal sealed unsafe class MainFlyoutWindow
                     _selectedFolderId = resume.SelectedFolderId;
                     _selectedFolderLabel = resume.SelectedFolderLabel;
                     _allItemsCollapsed = resume.AllItemsCollapsed;
+                    _allItemsAnim = _allItemsCollapsed ? 0f : 1f;
+                    _allItemsTarget = _allItemsAnim;
                     _scrollOffset = resume.ScrollOffset;
                     _selectedCardIdx = resume.SelectedCardIdx;
                     if (!string.IsNullOrEmpty(resume.SearchQuery))
@@ -289,12 +307,10 @@ internal sealed unsafe class MainFlyoutWindow
         inst._hwnd = hwnd;
         int dpi = (int)Win32Methods.GetDpiForWindow(hwnd);
         inst._dpi = dpi > 0 ? dpi : 96;
-        inst._acrylicActive = LazyWin32.ApplyFrostedFrame(
-            hwnd,
-            inst._theme.IsLight,
-            inst._theme.EnableTransparency,
-            inst._theme.AcrylicGradientAbgr,
-            inst._theme.DwmBorderColorRef);
+        inst._scrollPx = inst._scrollOffset * LayoutPrimitives.ScaleDip(62, inst._dpi);
+        inst._targetScrollPx = inst._scrollPx;
+        inst._settingsScrollPx = inst._settingsScrollOffset * LayoutPrimitives.ScaleDip(32, inst._dpi);
+        inst._targetSettingsScrollPx = inst._settingsScrollPx;
 
         inst.RebuildLayout();
         var workArea = GetMonitorWorkArea(anchorX, anchorY);
@@ -305,6 +321,18 @@ internal sealed unsafe class MainFlyoutWindow
             inst._layout.HeightPx,
             workArea,
             LayoutPrimitives.ScaleDip(8, inst._dpi));
+
+        inst._backdropLuminance = BackdropContrastSampler.SampleAverageLuminance(bounds);
+        if (inst._backdropLuminance is float lum)
+        {
+            inst._theme = inst._theme.AdaptForBackdrop(lum);
+        }
+        inst._acrylicActive = LazyWin32.ApplyFrostedFrame(
+            hwnd,
+            inst._theme.IsLight,
+            inst._theme.EnableTransparency,
+            inst._theme.AcrylicGradientAbgr,
+            inst._theme.DwmBorderColorRef);
 
         inst._fonts = FontSet.Create(inst._dpi);
         nint screenDc = Win32Methods.GetDC(0);
@@ -378,6 +406,8 @@ internal sealed unsafe class MainFlyoutWindow
     private void SaveResumeStateBeforeDispose()
     {
         bool keepSearch = _coordinator.IsUnlocked && _coordinator.Config.RamRetentionPolicy != RamRetentionPolicy.LockOnFlyoutClose && _coordinator.Config.RamRetentionPolicy != RamRetentionPolicy.PerAction;
+        int savedScrollOffset = (int)MathF.Round(_targetScrollPx / Math.Max(1, LayoutPrimitives.ScaleDip(62, _dpi)));
+        int savedSettingsScroll = (int)MathF.Round(_targetSettingsScrollPx / Math.Max(1, LayoutPrimitives.ScaleDip(32, _dpi)));
         var state = new FlyoutResumeState(
             _activeTab,
             _genTab,
@@ -392,10 +422,10 @@ internal sealed unsafe class MainFlyoutWindow
             _selectedFolderId,
             _selectedFolderLabel,
             _allItemsCollapsed,
-            _scrollOffset,
+            savedScrollOffset,
             _selectedCardIdx,
             keepSearch && _searchInput.Length > 0 ? new string(_searchInput.AsReadOnlySpan()) : string.Empty,
-            _settingsScrollOffset);
+            savedSettingsScroll);
 
         if (_showSignInForm && _showTwoFactorInput && !_coordinator.IsUnlocked && _loginPasswordInput.Length > 0)
         {
@@ -440,6 +470,10 @@ internal sealed unsafe class MainFlyoutWindow
     {
         if (_hwnd == 0 || _closing) return;
         _theme = VaultTheme.Resolve(_coordinator.Config.Theme);
+        if (_backdropLuminance is float lum)
+        {
+            _theme = _theme.AdaptForBackdrop(lum);
+        }
         _acrylicActive = LazyWin32.ApplyFrostedFrame(
             _hwnd, _theme.IsLight, _theme.EnableTransparency, _theme.AcrylicGradientAbgr, _theme.DwmBorderColorRef);
         Repaint();
@@ -462,12 +496,21 @@ internal sealed unsafe class MainFlyoutWindow
             _filteredItems = new List<VaultItemSummary>();
             _selectedCardIdx = -1;
             _scrollOffset = 0;
+            _scrollPx = 0f;
+            _targetScrollPx = 0f;
             _folderScrollOffset = 0;
+            _folderScrollPx = 0f;
+            _targetFolderScrollPx = 0f;
             return;
         }
 
         _folderOptions = VaultSearchEngine.BuildFolderOptions(snap);
         _folderScrollOffset = Math.Clamp(_folderScrollOffset, 0, Math.Max(0, _folderOptions.Count - MainFlyoutLayout.MaxVisibleFolderRows));
+        if (_folderOptions.Count <= MainFlyoutLayout.MaxVisibleFolderRows)
+        {
+            _folderScrollPx = 0f;
+            _targetFolderScrollPx = 0f;
+        }
         string? matchedLabel = null;
         foreach (var opt in _folderOptions)
         {
@@ -494,11 +537,16 @@ internal sealed unsafe class MainFlyoutWindow
         {
             _selectedCardIdx = -1;
             _scrollOffset = 0;
+            _scrollPx = 0f;
+            _targetScrollPx = 0f;
         }
         else
         {
             if (_selectedCardIdx < 0 || _selectedCardIdx >= _filteredItems.Count) _selectedCardIdx = 0;
             if (_scrollOffset >= _filteredItems.Count) _scrollOffset = Math.Max(0, _filteredItems.Count - 1);
+            int maxPx = Math.Max(0, (_filteredItems.Count - 1) * LayoutPrimitives.ScaleDip(62, _dpi));
+            _scrollPx = Math.Clamp(_scrollPx, 0f, maxPx);
+            _targetScrollPx = Math.Clamp(_targetScrollPx, 0f, maxPx);
         }
     }
 
@@ -543,7 +591,13 @@ internal sealed unsafe class MainFlyoutWindow
             _showKeePassForm,
             !string.IsNullOrWhiteSpace(_kpKeyFilePath),
             hasConflict,
-            _coordinator.KeySealer.HasSealedKeyForMode(AuthMode.CustomPin));
+            _coordinator.KeySealer.HasSealedKeyForMode(AuthMode.CustomPin),
+            _scrollPx,
+            _folderScrollPx,
+            _settingsScrollPx,
+            _folderDropdownAnim,
+            _allItemsAnim,
+            _moreSheetAnim);
     }
 
     private void RebuildLayout() => _layout = BuildLayoutSnapshot();
@@ -950,7 +1004,9 @@ internal sealed unsafe class MainFlyoutWindow
 
             if (l.SearchClearRect is { } clr)
             {
-                c.FillRoundedRect(clr, S(4), _hoverHit?.Kind == FlyoutHitKind.SearchClear ? t.RowHover : t.CardBg);
+                bool clrHov = _hoverHit?.Kind == FlyoutHitKind.SearchClear;
+                c.FillRoundedRect(clr, S(4), clrHov ? t.RowHover : t.CardBg);
+                c.DrawFluentReveal(clr, S(4), _pointerX, _pointerY, _pointerInside, clrHov, t, _dpi);
                 c.DrawCross(clr.X + clr.Width * 0.5f, clr.Y + clr.Height * 0.5f, S(4), 1.4f, t.TextSecondary);
             }
         }
@@ -961,13 +1017,14 @@ internal sealed unsafe class MainFlyoutWindow
             bool fHov = _hoverHit?.Kind == FlyoutHitKind.FilterCycle;
             if (activeFilter)
             {
-                c.FillGlassPill(fb, S(8), t.GlassBtnTint, t.GlassBtnEdgeAlpha, t.GlassBtnCenterAlpha, t.GlassBtnBorder, t.TopSheen);
+                c.FillGlassPill(fb, S(8), t.GlassBtnTint, t.GlassBtnEdgeAlpha, t.GlassBtnCenterAlpha, t.GlassBtnBorder.WithAlpha((byte)(t.GlassBtnBorder.A / 3)), t.TopSheen);
             }
             else
             {
-                c.FillRoundedRect(fb, S(8), fHov ? t.RowHover : t.CardBg);
-                c.StrokeRoundedRect(fb, S(8), 1f, t.Divider);
+                c.FillRoundedRect(fb, S(8), t.CardBg);
+                c.StrokeRoundedRect(fb, S(8), 1f, t.Divider.WithAlpha(24));
             }
+            c.DrawFluentReveal(fb, S(8), _pointerX, _pointerY, _pointerInside, fHov, t, _dpi);
             c.DrawText("\uE71C", f.IconSm, activeFilter ? t.Accent : t.TextSecondary, fb, Win32Methods.DT_CENTER);
         }
 
@@ -975,8 +1032,9 @@ internal sealed unsafe class MainFlyoutWindow
         if (l.FolderSelectorRect is { } fsr)
         {
             bool hov = _hoverHit?.Kind == FlyoutHitKind.FolderSelectorToggle;
-            c.FillRoundedRect(fsr, S(6), hov || _folderDropdownOpen ? t.RowHover : t.CardBg);
-            c.StrokeRoundedRect(fsr, S(6), 1f, _folderDropdownOpen ? t.GlassBtnBorder : t.Divider);
+            c.FillRoundedRect(fsr, S(6), t.CardBg);
+            c.StrokeRoundedRect(fsr, S(6), 1f, _folderDropdownOpen ? t.GlassBtnBorder : t.Divider.WithAlpha(24));
+            c.DrawFluentReveal(fsr, S(6), _pointerX, _pointerY, _pointerInside, hov || _folderDropdownOpen, t, _dpi);
             string filterSuffix = _filterMode switch
             {
                 VaultFilterMode.Favorites => " · ★",
@@ -994,7 +1052,7 @@ internal sealed unsafe class MainFlyoutWindow
         if (l.AllItemsHeaderRect is { } aih)
         {
             bool hov = _hoverHit?.Kind == FlyoutHitKind.AllItemsToggle;
-            if (hov) c.FillRoundedRect(aih, S(6), t.RowHover);
+            c.DrawFluentReveal(aih, S(6), _pointerX, _pointerY, _pointerInside, hov, t, _dpi);
             string secTitle = _selectedFolderId is null ? "All items" : _selectedFolderLabel;
             c.DrawText(secTitle, f.Small, t.TextPrimary, new TrayRect(aih.X + S(4), aih.Y, aih.Width - S(60), aih.Height), Win32Methods.DT_LEFT);
             string chev = _allItemsCollapsed ? "▾" : "▴";
@@ -1002,73 +1060,83 @@ internal sealed unsafe class MainFlyoutWindow
                 new TrayRect(aih.Right - S(56), aih.Y, S(52), aih.Height), Win32Methods.DT_RIGHT);
         }
 
-        // Bitwarden-style Item Cards
-        if (!_allItemsCollapsed && _filteredItems.Count == 0 && l.ListViewportRect is { } lv)
+        // Bitwarden-style Item Cards (clipped for sub-item smooth scrolling and collapsible animation)
+        if (_allItemsAnim > 0.01f && l.ListViewportRect is { } lv && lv.Height > 0)
         {
-            c.DrawText(_searchInput.Length > 0 ? "No matching items." : "No items in this folder.", f.Small, t.TextMuted, lv, Win32Methods.DT_CENTER);
-        }
-
-        double totpProg = (30 - (DateTimeOffset.UtcNow.ToUnixTimeSeconds() % 30)) / 30.0;
-        foreach (var vc in l.VisibleCards)
-        {
-            if (vc.ItemIndex >= _filteredItems.Count) break;
-            var item = _filteredItems[vc.ItemIndex];
-            bool selected = vc.ItemIndex == _selectedCardIdx;
-            bool hov = _hoverHit is not null && _hoverHit.Index == vc.ItemIndex;
-
-            c.FillRoundedRect(vc.CardRect, S(9), selected ? t.RowHover : (hov ? t.RowHover : t.CardBg));
-            c.StrokeRoundedRect(vc.CardRect, S(9), 1f, selected ? t.GlassBtnBorder : t.Divider);
-
-            // Site monogram / avatar badge
-            Rgba8 avBg = PickAvatarColor(item.Name, t);
-            c.FillRoundedRect(vc.AvatarRect, S(7), avBg);
-            string mono = ExtractMonogram(item.Name);
-            c.DrawText(mono, f.Avatar, Rgba8.Rgb(255, 255, 255), vc.AvatarRect, Win32Methods.DT_CENTER);
-
-            int rightStop = item.HasTotp ? vc.CopyTotpRect.X : vc.CopyUserRect.X;
-            int txtX = vc.AvatarRect.Right + S(10);
-            int txtW = Math.Max(S(50), rightStop - txtX - S(6));
-
-            string title = item.Reprompt ? $"{item.Name} 🔒" : item.Name;
-            c.DrawText(title, f.Body, item.OrgKeyMissing ? t.TextMuted : t.TextPrimary,
-                new TrayRect(txtX, vc.CardRect.Y + S(8), txtW, S(20)), Win32Methods.DT_LEFT | Win32Methods.DT_END_ELLIPSIS);
-            string subtitle = !string.IsNullOrEmpty(item.Username) ? item.Username : item.PrimaryUri;
-            if (!string.IsNullOrEmpty(subtitle))
+            c.ClipRect = lv;
+            if (_filteredItems.Count == 0)
             {
-                c.DrawText(subtitle, f.Small, t.TextMuted,
-                    new TrayRect(txtX, vc.CardRect.Y + S(28), txtW, S(18)), Win32Methods.DT_LEFT | Win32Methods.DT_END_ELLIPSIS);
+                c.DrawText(_searchInput.Length > 0 ? "No matching items." : "No items in this folder.", f.Small, t.TextMuted, lv, Win32Methods.DT_CENTER);
             }
 
-            if (!item.OrgKeyMissing)
+            double totpProg = (30 - (DateTimeOffset.UtcNow.ToUnixTimeSeconds() % 30)) / 30.0;
+            foreach (var vc in l.VisibleCards)
             {
-                if (item.HasTotp)
+                if (vc.ItemIndex >= _filteredItems.Count) break;
+                var item = _filteredItems[vc.ItemIndex];
+                bool selected = vc.ItemIndex == _selectedCardIdx;
+                bool hov = _hoverHit is not null && _hoverHit.Index == vc.ItemIndex;
+
+                c.FillRoundedRect(vc.CardRect, S(9), t.CardBg);
+                if (selected)
                 {
-                    bool tHov = _hoverHit?.Kind == FlyoutHitKind.ItemCopyTotp && _hoverHit.Index == vc.ItemIndex;
-                    if (tHov) c.FillRoundedRect(vc.CopyTotpRect, S(5), t.RowHover);
-                    c.DrawProgressRing(
-                        vc.CopyTotpRect.X + vc.CopyTotpRect.Width * 0.5f,
-                        vc.CopyTotpRect.Y + vc.CopyTotpRect.Height * 0.5f,
-                        S(7), MathF.Max(1.5f, S(2)), totpProg, t.Divider, t.StatusUnlocked);
+                    int barW = Math.Max(2, S(3));
+                    c.FillRoundedRect(new TrayRect(vc.CardRect.X + S(2), vc.CardRect.Y + S(12), barW, vc.CardRect.Height - S(24)), barW * 0.5f, t.Accent);
                 }
-                if (!string.IsNullOrEmpty(item.Username))
+                c.DrawFluentReveal(vc.CardRect, S(9), _pointerX, _pointerY, _pointerInside, hov, t, _dpi);
+
+                // Site monogram / avatar badge
+                Rgba8 avBg = PickAvatarColor(item.Name, t);
+                c.FillRoundedRect(vc.AvatarRect, S(7), avBg);
+                string mono = ExtractMonogram(item.Name);
+                c.DrawText(mono, f.Avatar, Rgba8.Rgb(255, 255, 255), vc.AvatarRect, Win32Methods.DT_CENTER);
+
+                int rightStop = item.HasTotp ? vc.CopyTotpRect.X : vc.CopyUserRect.X;
+                int txtX = vc.AvatarRect.Right + S(10);
+                int txtW = Math.Max(S(50), rightStop - txtX - S(6));
+
+                string title = item.Reprompt ? $"{item.Name} 🔒" : item.Name;
+                c.DrawText(title, f.Body, item.OrgKeyMissing ? t.TextMuted : t.TextPrimary,
+                    new TrayRect(txtX, vc.CardRect.Y + S(8), txtW, S(20)), Win32Methods.DT_LEFT | Win32Methods.DT_END_ELLIPSIS);
+                string subtitle = !string.IsNullOrEmpty(item.Username) ? item.Username : item.PrimaryUri;
+                if (!string.IsNullOrEmpty(subtitle))
                 {
-                    bool uHov = _hoverHit?.Kind == FlyoutHitKind.ItemCopyUser && _hoverHit.Index == vc.ItemIndex;
-                    if (uHov) c.FillRoundedRect(vc.CopyUserRect, S(5), t.RowHover);
-                    c.DrawText("\uE77B", f.IconSm, uHov ? t.TextPrimary : t.TextSecondary, vc.CopyUserRect, Win32Methods.DT_CENTER);
+                    c.DrawText(subtitle, f.Small, t.TextMuted,
+                        new TrayRect(txtX, vc.CardRect.Y + S(28), txtW, S(18)), Win32Methods.DT_LEFT | Win32Methods.DT_END_ELLIPSIS);
                 }
-                if (item.HasPassword)
+
+                if (!item.OrgKeyMissing)
                 {
-                    bool pHov = _hoverHit?.Kind == FlyoutHitKind.ItemCopyPass && _hoverHit.Index == vc.ItemIndex;
-                    if (pHov) c.FillRoundedRect(vc.CopyPassRect, S(5), t.RowHover);
-                    c.DrawText("\uE8C8", f.IconSm, pHov ? t.Accent : t.TextSecondary, vc.CopyPassRect, Win32Methods.DT_CENTER);
+                    if (item.HasTotp)
+                    {
+                        bool tHov = _hoverHit?.Kind == FlyoutHitKind.ItemCopyTotp && _hoverHit.Index == vc.ItemIndex;
+                        c.DrawFluentReveal(vc.CopyTotpRect, S(5), _pointerX, _pointerY, _pointerInside, tHov, t, _dpi);
+                        c.DrawProgressRing(
+                            vc.CopyTotpRect.X + vc.CopyTotpRect.Width * 0.5f,
+                            vc.CopyTotpRect.Y + vc.CopyTotpRect.Height * 0.5f,
+                            S(7), MathF.Max(1.5f, S(2)), totpProg, t.Divider, t.StatusUnlocked);
+                    }
+                    if (!string.IsNullOrEmpty(item.Username))
+                    {
+                        bool uHov = _hoverHit?.Kind == FlyoutHitKind.ItemCopyUser && _hoverHit.Index == vc.ItemIndex;
+                        c.DrawFluentReveal(vc.CopyUserRect, S(5), _pointerX, _pointerY, _pointerInside, uHov, t, _dpi);
+                        c.DrawText("\uE77B", f.IconSm, uHov ? t.TextPrimary : t.TextSecondary, vc.CopyUserRect, Win32Methods.DT_CENTER);
+                    }
+                    if (item.HasPassword)
+                    {
+                        bool pHov = _hoverHit?.Kind == FlyoutHitKind.ItemCopyPass && _hoverHit.Index == vc.ItemIndex;
+                        c.DrawFluentReveal(vc.CopyPassRect, S(5), _pointerX, _pointerY, _pointerInside, pHov, t, _dpi);
+                        c.DrawText("\uE8C8", f.IconSm, pHov ? t.Accent : t.TextSecondary, vc.CopyPassRect, Win32Methods.DT_CENTER);
+                    }
+                    bool mHov = _hoverHit?.Kind == FlyoutHitKind.ItemMoreMenu && _hoverHit.Index == vc.ItemIndex;
+                    c.DrawFluentReveal(vc.MoreRect, S(5), _pointerX, _pointerY, _pointerInside, mHov, t, _dpi);
+                    c.DrawVerticalDots(
+                        vc.MoreRect.X + vc.MoreRect.Width * 0.5f,
+                        vc.MoreRect.Y + vc.MoreRect.Height * 0.5f,
+                        S(4), MathF.Max(1.2f, S(1) * 1.2f), t.TextSecondary);
                 }
-                bool mHov = _hoverHit?.Kind == FlyoutHitKind.ItemMoreMenu && _hoverHit.Index == vc.ItemIndex;
-                if (mHov) c.FillRoundedRect(vc.MoreRect, S(5), t.RowHover);
-                c.DrawVerticalDots(
-                    vc.MoreRect.X + vc.MoreRect.Width * 0.5f,
-                    vc.MoreRect.Y + vc.MoreRect.Height * 0.5f,
-                    S(4), MathF.Max(1.2f, S(1) * 1.2f), t.TextSecondary);
             }
+            c.ClipRect = null;
         }
 
         // Floating circular '+' FAB
@@ -1079,15 +1147,18 @@ internal sealed unsafe class MainFlyoutWindow
             float fcy = fab.Y + fab.Height * 0.5f;
             float fr = fab.Width * 0.5f;
             c.FillCircle(fcx, fcy, fr, fabHov ? t.Accent : t.Accent.WithAlpha(225));
+            c.DrawFluentReveal(fab, fr, _pointerX, _pointerY, _pointerInside, fabHov, t, _dpi);
             c.DrawPlus(fcx, fcy, S(8), MathF.Max(1.8f, S(2)), Rgba8.Rgb(16, 20, 28));
         }
 
-        // Floating Scrollable Folder Dropdown overlay
-        if (_folderDropdownOpen && l.FolderDropdownRect is { } fdr)
+        // Floating Scrollable Folder Dropdown overlay (smoothly animated + clipped)
+        if ((_folderDropdownOpen || _folderDropdownAnim > 0.01f) && l.FolderDropdownRect is { } fdr && fdr.Height > 4)
         {
             c.FillRoundedRect(fdr, S(8), t.DrawerBg.WithAlpha((byte)(t.IsLight ? 248 : 242)));
             c.StrokeRoundedRect(fdr, S(8), 1f, t.DrawerBorder);
 
+            var ddListClip = l.FolderListViewportRect ?? fdr;
+            c.ClipRect = ddListClip;
             foreach (var (rect, optIdx) in l.FolderDropdownRows)
             {
                 if (optIdx >= _folderOptions.Count) break;
@@ -1097,12 +1168,9 @@ internal sealed unsafe class MainFlyoutWindow
                 if (selected)
                 {
                     c.FillRoundedRect(rect, S(6), t.CardBg);
-                    c.StrokeRoundedRect(rect, S(6), 1f, t.GlassBtnBorder);
+                    c.StrokeRoundedRect(rect, S(6), 1f, t.GlassBtnBorder.WithAlpha((byte)(t.GlassBtnBorder.A / 2)));
                 }
-                else if (hov)
-                {
-                    c.FillRoundedRect(rect, S(6), t.RowHover);
-                }
+                c.DrawFluentReveal(rect, S(6), _pointerX, _pointerY, _pointerInside, hov, t, _dpi);
                 c.DrawText(opt.Name, f.Small, selected ? t.Accent : t.TextPrimary,
                     new TrayRect(rect.X + S(10), rect.Y, rect.Width - S(52), rect.Height), Win32Methods.DT_LEFT | Win32Methods.DT_END_ELLIPSIS);
                 c.DrawText(opt.Count.ToString(), f.Micro, t.TextMuted,
@@ -1112,15 +1180,17 @@ internal sealed unsafe class MainFlyoutWindow
             foreach (var (rRect, optIdx) in l.FolderRenameRects)
             {
                 bool rHov = _hoverHit?.Kind == FlyoutHitKind.FolderRenamePill && _hoverHit.Index == optIdx;
-                if (rHov) c.FillRoundedRect(rRect, S(5), t.RowHover);
+                c.DrawFluentReveal(rRect, S(5), _pointerX, _pointerY, _pointerInside, rHov, t, _dpi);
                 c.DrawText("\uE70F", f.IconSm, rHov ? t.Accent : t.TextSecondary, rRect, Win32Methods.DT_CENTER);
             }
+            c.ClipRect = null;
 
+            c.ClipRect = fdr;
             if (l.FolderCreateRowRect is { } fcr)
             {
                 c.DrawHLine(fdr.X + S(6), fdr.Right - S(6), fcr.Y - S(3), t.Divider);
                 bool cHov = _hoverHit?.Kind == FlyoutHitKind.FolderCreateRow;
-                if (cHov) c.FillRoundedRect(fcr, S(6), t.RowHover);
+                c.DrawFluentReveal(fcr, S(6), _pointerX, _pointerY, _pointerInside, cHov, t, _dpi);
                 c.DrawText("+ New Folder", f.Small, t.Accent, new TrayRect(fcr.X + S(10), fcr.Y, fcr.Width - S(20), fcr.Height), Win32Methods.DT_LEFT);
             }
 
@@ -1130,6 +1200,7 @@ internal sealed unsafe class MainFlyoutWindow
                 c.FillRoundedRect(trackVisual, thumbR.Width * 0.5f, t.Divider);
                 c.FillRoundedRect(thumbR, thumbR.Width * 0.5f, t.ScrollbarThumb);
             }
+            c.ClipRect = null;
         }
 
         // Auto-Type target preview banner above bottom nav
@@ -1145,17 +1216,19 @@ internal sealed unsafe class MainFlyoutWindow
             c.DrawText(msg, f.Micro, col, atb, Win32Methods.DT_LEFT | Win32Methods.DT_END_ELLIPSIS);
         }
 
-        // More Actions Sheet overlay
-        if (_moreSheetItem is not null && l.MoreSheetRect is { } msr)
+        // More Actions Sheet overlay (smooth slide-up + scrim fade)
+        if ((_moreSheetItem is not null || _moreSheetAnim > 0.01f) && l.MoreSheetRect is { } msr)
         {
-            c.FillRoundedRect(l.ContentRect, S(8), t.DrawerScrim);
+            byte scrimAlpha = (byte)Math.Clamp((int)MathF.Round(t.DrawerScrim.A * Math.Clamp(_moreSheetAnim, 0f, 1f)), 0, 255);
+            c.FillRoundedRect(l.ContentRect, S(8), t.DrawerScrim.WithAlpha(scrimAlpha));
             c.FillRoundedRect(msr, S(9), t.DrawerBg);
             c.StrokeRoundedRect(msr, S(9), 1f, t.DrawerBorder);
 
+            c.ClipRect = msr;
             foreach (var (kind, label, rect) in l.MoreSheetRows)
             {
                 bool hov = _hoverHit?.Kind == kind;
-                if (hov) c.FillRoundedRect(rect, S(6), t.RowHover);
+                c.DrawFluentReveal(rect, S(6), _pointerX, _pointerY, _pointerInside, hov, t, _dpi);
                 string text = kind == FlyoutHitKind.MoreActionDelete && _deleteConfirmArmed
                     ? "Confirm Delete?"
                     : label;
@@ -1169,6 +1242,7 @@ internal sealed unsafe class MainFlyoutWindow
                 c.DrawText(text, f.Small, col,
                     new TrayRect(rect.X + S(12), rect.Y, rect.Width - S(24), rect.Height), Win32Methods.DT_LEFT);
             }
+            c.ClipRect = null;
         }
 
         // External Sync Conflict Resolution Overlay
@@ -1341,10 +1415,11 @@ internal sealed unsafe class MainFlyoutWindow
         VaultProviderStatus status,
         Func<int, int> S)
     {
+        c.ClipRect = l.ContentRect;
         foreach (var (kind, label, _, _, rect) in l.SettingsRows)
         {
             bool hov = _hoverHit?.Kind == kind;
-            if (hov) c.FillRoundedRect(rect, S(6), t.RowHover);
+            c.DrawFluentReveal(rect, S(6), _pointerX, _pointerY, _pointerInside, hov, t, _dpi);
             c.DrawText(label, f.Small, t.TextPrimary, new TrayRect(rect.X + S(10), rect.Y, rect.Width - S(130), rect.Height), Win32Methods.DT_LEFT);
 
             if (kind is FlyoutHitKind.SetHelloFallbackToggle or FlyoutHitKind.SetStartWithWinToggle or FlyoutHitKind.SetIncludeNotesToggle or FlyoutHitKind.SetLanSelfSignedTlsToggle or FlyoutHitKind.SetKeePassRecycleBinToggle)
@@ -1410,64 +1485,59 @@ internal sealed unsafe class MainFlyoutWindow
                 c.DrawText(val, f.Micro, valCol, new TrayRect(vp.X + S(4), vp.Y, vp.Width - S(8), vp.Height), Win32Methods.DT_CENTER | Win32Methods.DT_END_ELLIPSIS);
             }
         }
+        c.ClipRect = null;
     }
 
-    private static void DrawIconTile(FrostedCanvas c, FontSet f, VaultTheme t, TrayRect r, bool hovered, string glyph, Rgba8 iconCol, Func<int, int> S)
+    private void DrawIconTile(FrostedCanvas c, FontSet f, VaultTheme t, TrayRect r, bool hovered, string glyph, Rgba8 iconCol, Func<int, int> S)
     {
-        if (hovered)
-        {
-            c.FillRoundedRect(r, S(6), t.RowHover);
-        }
+        c.DrawFluentReveal(r, S(6), _pointerX, _pointerY, _pointerInside, hovered, t, _dpi);
         c.DrawText(glyph, f.IconSm, iconCol, r, Win32Methods.DT_CENTER);
     }
 
-    private static void DrawBottomNavTab(FrostedCanvas c, FontSet f, VaultTheme t, TrayRect r, bool active, bool hovered, string glyph, string label, Func<int, int> S)
+    private void DrawBottomNavTab(FrostedCanvas c, FontSet f, VaultTheme t, TrayRect r, bool active, bool hovered, string glyph, string label, Func<int, int> S)
     {
+        var pillRect = new TrayRect(r.X + S(6), r.Y + S(4), r.Width - S(12), r.Height - S(8));
         if (active)
         {
-            c.FillRoundedRect(new TrayRect(r.X + S(6), r.Y + S(4), r.Width - S(12), r.Height - S(8)), S(7), t.CardBg);
+            c.FillRoundedRect(pillRect, S(7), t.CardBg);
             c.DrawHLine(r.X + S(22), r.Right - S(22), r.Y + S(1), t.Accent);
         }
-        else if (hovered)
-        {
-            c.FillRoundedRect(new TrayRect(r.X + S(6), r.Y + S(4), r.Width - S(12), r.Height - S(8)), S(7), t.RowHover);
-        }
+        c.DrawFluentReveal(pillRect, S(7), _pointerX, _pointerY, _pointerInside, hovered, t, _dpi);
 
         Rgba8 col = active ? t.Accent : (hovered ? t.TextPrimary : t.TextSecondary);
         c.DrawText(glyph, f.IconMd, col, new TrayRect(r.X, r.Y + S(7), r.Width, S(20)), Win32Methods.DT_CENTER);
         c.DrawText(label, f.Micro, col, new TrayRect(r.X, r.Y + S(29), r.Width, S(18)), Win32Methods.DT_CENTER);
     }
 
-    private static void DrawSegmentTab(FrostedCanvas c, FontSet f, VaultTheme t, TrayRect r, bool active, bool hovered, string title, Func<int, int> S)
+    private void DrawSegmentTab(FrostedCanvas c, FontSet f, VaultTheme t, TrayRect r, bool active, bool hovered, string title, Func<int, int> S)
     {
         if (active)
         {
             c.FillGlassPill(r, S(6), t.GlassBtnTint, t.GlassBtnEdgeAlpha, t.GlassBtnCenterAlpha, t.SegmentSelectedBorder, t.TopSheen);
         }
-        else if (hovered)
-        {
-            c.FillRoundedRect(r, S(6), t.RowHover);
-        }
+        c.DrawFluentReveal(r, S(6), _pointerX, _pointerY, _pointerInside, hovered, t, _dpi);
         c.DrawText(title, f.Micro, active ? t.TextPrimary : t.TextSecondary, r, Win32Methods.DT_CENTER);
     }
 
-    private static void DrawPrimaryGlassPill(FrostedCanvas c, FontSet f, VaultTheme t, TrayRect r, bool hovered, string title, Func<int, int> S)
+    private void DrawPrimaryGlassPill(FrostedCanvas c, FontSet f, VaultTheme t, TrayRect r, bool hovered, string title, Func<int, int> S)
     {
         c.FillGlassPill(
             r, S(7), t.GlassBtnTint,
             hovered ? t.GlassBtnHoverEdgeAlpha : t.GlassBtnEdgeAlpha,
             hovered ? t.GlassBtnHoverCenterAlpha : t.GlassBtnCenterAlpha,
-            t.GlassBtnBorder, t.TopSheen);
+            t.GlassBtnBorder.WithAlpha((byte)(t.GlassBtnBorder.A / 3)), t.TopSheen);
+        c.DrawFluentReveal(r, S(7), _pointerX, _pointerY, _pointerInside, hovered, t, _dpi);
         c.DrawText(title, f.Small, t.TextPrimary, r, Win32Methods.DT_CENTER);
     }
 
-    private static void DrawSmallGlassPill(FrostedCanvas c, FontSet f, VaultTheme t, TrayRect r, bool hovered, string title, Func<int, int> S)
+    private void DrawSmallGlassPill(FrostedCanvas c, FontSet f, VaultTheme t, TrayRect r, bool hovered, string title, Func<int, int> S)
     {
         c.FillGlassPill(
             r, S(5), t.GlassBtnTint,
             hovered ? t.GlassBtnHoverEdgeAlpha : t.GlassBtnEdgeAlpha,
             hovered ? t.GlassBtnHoverCenterAlpha : t.GlassBtnCenterAlpha,
-            t.GlassBtnBorder, t.TopSheen);
+            t.GlassBtnBorder.WithAlpha((byte)(t.GlassBtnBorder.A / 3)), t.TopSheen);
+        c.DrawFluentReveal(r, S(5), _pointerX, _pointerY, _pointerInside, hovered, t, _dpi);
         c.DrawText(title, f.Micro, t.TextPrimary, r, Win32Methods.DT_CENTER);
     }
 
@@ -1541,14 +1611,37 @@ internal sealed unsafe class MainFlyoutWindow
 
     private void UpdateCloseHoverTarget()
     {
-        float next = _hoverHit?.Kind == FlyoutHitKind.BottomClose ? 1f : 0f;
-        if (MathF.Abs(next - _closeHoverTarget) < 0.001f) return;
-        _closeHoverTarget = next;
-        if (_hwnd != 0 && !_animTimerRunning)
+        SyncAnimationTargetsAndSchedule();
+    }
+
+    private void SyncAnimationTargetsAndSchedule()
+    {
+        _closeHoverTarget = _hoverHit?.Kind == FlyoutHitKind.BottomClose ? 1f : 0f;
+        _folderDropdownTarget = _folderDropdownOpen ? 1f : 0f;
+        _allItemsTarget = _allItemsCollapsed ? 0f : 1f;
+        _moreSheetTarget = _moreSheetItem is not null ? 1f : 0f;
+
+        if (HasPendingAnimations() && _hwnd != 0 && !_animTimerRunning)
         {
             _lastAnimTick = Environment.TickCount64;
             _animTimerRunning = Win32Methods.SetTimer(_hwnd, TimerAnimId, 16, 0) != 0;
         }
+    }
+
+    private bool HasPendingAnimations() =>
+        MathF.Abs(_closeHoverProgress - _closeHoverTarget) >= 0.005f ||
+        MathF.Abs(_folderDropdownAnim - _folderDropdownTarget) >= 0.005f ||
+        MathF.Abs(_allItemsAnim - _allItemsTarget) >= 0.005f ||
+        MathF.Abs(_moreSheetAnim - _moreSheetTarget) >= 0.005f ||
+        MathF.Abs(_scrollPx - _targetScrollPx) >= 0.5f ||
+        MathF.Abs(_folderScrollPx - _targetFolderScrollPx) >= 0.5f ||
+        MathF.Abs(_settingsScrollPx - _targetSettingsScrollPx) >= 0.5f;
+
+    private static float StepToward(float current, float target, float factor, float snapEpsilon)
+    {
+        float diff = target - current;
+        if (MathF.Abs(diff) <= snapEpsilon) return target;
+        return current + diff * factor;
     }
 
     private void StepAnimations()
@@ -1556,6 +1649,11 @@ internal sealed unsafe class MainFlyoutWindow
         long now = Environment.TickCount64;
         float dtMs = Math.Clamp(now - _lastAnimTick, 1, 100);
         _lastAnimTick = now;
+
+        _closeHoverTarget = _hoverHit?.Kind == FlyoutHitKind.BottomClose ? 1f : 0f;
+        _folderDropdownTarget = _folderDropdownOpen ? 1f : 0f;
+        _allItemsTarget = _allItemsCollapsed ? 0f : 1f;
+        _moreSheetTarget = _moreSheetItem is not null ? 1f : 0f;
 
         float step = dtMs / 240f;
         if (_closeHoverProgress < _closeHoverTarget)
@@ -1566,10 +1664,46 @@ internal sealed unsafe class MainFlyoutWindow
         {
             _closeHoverProgress = MathF.Max(_closeHoverTarget, _closeHoverProgress - step);
         }
-
         if (MathF.Abs(_closeHoverProgress - _closeHoverTarget) < 0.005f)
         {
             _closeHoverProgress = _closeHoverTarget;
+        }
+
+        float animFactor = 1f - MathF.Exp(-dtMs / 48f);
+        float scrollFactor = 1f - MathF.Exp(-dtMs / 42f);
+
+        float nextFolderAnim = StepToward(_folderDropdownAnim, _folderDropdownTarget, animFactor, 0.005f);
+        float nextAllAnim = StepToward(_allItemsAnim, _allItemsTarget, animFactor, 0.005f);
+        float nextMoreAnim = StepToward(_moreSheetAnim, _moreSheetTarget, animFactor, 0.005f);
+        float nextScroll = StepToward(_scrollPx, _targetScrollPx, scrollFactor, 0.5f);
+        float nextFolderScroll = StepToward(_folderScrollPx, _targetFolderScrollPx, scrollFactor, 0.5f);
+        float nextSettingsScroll = StepToward(_settingsScrollPx, _targetSettingsScrollPx, scrollFactor, 0.5f);
+
+        bool layoutChanged =
+            MathF.Abs(nextFolderAnim - _folderDropdownAnim) > 0.0001f ||
+            MathF.Abs(nextAllAnim - _allItemsAnim) > 0.0001f ||
+            MathF.Abs(nextMoreAnim - _moreSheetAnim) > 0.0001f ||
+            MathF.Abs(nextScroll - _scrollPx) > 0.01f ||
+            MathF.Abs(nextFolderScroll - _folderScrollPx) > 0.01f ||
+            MathF.Abs(nextSettingsScroll - _settingsScrollPx) > 0.01f;
+
+        _folderDropdownAnim = nextFolderAnim;
+        _allItemsAnim = nextAllAnim;
+        _moreSheetAnim = nextMoreAnim;
+        _scrollPx = nextScroll;
+        _folderScrollPx = nextFolderScroll;
+        _settingsScrollPx = nextSettingsScroll;
+
+        if (layoutChanged)
+        {
+            RebuildLayout();
+            _targetScrollPx = Math.Clamp(_targetScrollPx, 0f, _layout.MaxScrollPx);
+            _targetFolderScrollPx = Math.Clamp(_targetFolderScrollPx, 0f, _layout.MaxFolderScrollPx);
+            _targetSettingsScrollPx = Math.Clamp(_targetSettingsScrollPx, 0f, _layout.MaxSettingsScrollPx);
+        }
+
+        if (!HasPendingAnimations())
+        {
             if (_animTimerRunning && _hwnd != 0)
             {
                 _ = Win32Methods.KillTimer(_hwnd, TimerAnimId);
@@ -1590,16 +1724,19 @@ internal sealed unsafe class MainFlyoutWindow
                 _activeTab = MainFlyoutTab.Vault;
                 _folderDropdownOpen = false;
                 _moreSheetItem = null;
+                SyncAnimationTargetsAndSchedule();
                 break;
             case FlyoutHitKind.TabGenerator:
                 _activeTab = MainFlyoutTab.Generator;
                 _folderDropdownOpen = false;
                 _moreSheetItem = null;
+                SyncAnimationTargetsAndSchedule();
                 break;
             case FlyoutHitKind.TabSettings:
                 _activeTab = MainFlyoutTab.Settings;
                 _folderDropdownOpen = false;
                 _moreSheetItem = null;
+                SyncAnimationTargetsAndSchedule();
                 break;
 
             case FlyoutHitKind.HeaderSync:
@@ -1612,11 +1749,13 @@ internal sealed unsafe class MainFlyoutWindow
                 _forceMasterPrompt = false;
                 _folderDropdownOpen = false;
                 _moreSheetItem = null;
+                SyncAnimationTargetsAndSchedule();
                 break;
 
             case FlyoutHitKind.HeaderAvatar:
                 _activeTab = MainFlyoutTab.Settings;
                 _folderDropdownOpen = false;
+                SyncAnimationTargetsAndSchedule();
                 break;
 
             // Sign-in form interactions
@@ -1767,7 +1906,10 @@ internal sealed unsafe class MainFlyoutWindow
                 _folderDropdownOpen = false;
                 _searchInput.Clear();
                 _scrollOffset = 0;
+                _scrollPx = 0f;
+                _targetScrollPx = 0f;
                 RebuildItems();
+                SyncAnimationTargetsAndSchedule();
                 break;
 
             case FlyoutHitKind.FilterCycle:
@@ -1779,7 +1921,10 @@ internal sealed unsafe class MainFlyoutWindow
                     _ => VaultFilterMode.All
                 };
                 _scrollOffset = 0;
+                _scrollPx = 0f;
+                _targetScrollPx = 0f;
                 RebuildItems();
+                SyncAnimationTargetsAndSchedule();
                 break;
 
             case FlyoutHitKind.FolderSelectorToggle:
@@ -1795,17 +1940,22 @@ internal sealed unsafe class MainFlyoutWindow
                             break;
                         }
                     }
-                    int maxOff = Math.Max(0, _folderOptions.Count - MainFlyoutLayout.MaxVisibleFolderRows);
-                    if (selIdx < _folderScrollOffset)
+                    int rowPx = LayoutPrimitives.ScaleDip(30, _dpi);
+                    int maxPx = Math.Max(0, (_folderOptions.Count - MainFlyoutLayout.MaxVisibleFolderRows) * rowPx);
+                    float selTopPx = selIdx * rowPx;
+                    float visHeightPx = MainFlyoutLayout.MaxVisibleFolderRows * rowPx;
+                    if (selTopPx < _targetFolderScrollPx)
                     {
-                        _folderScrollOffset = selIdx;
+                        _targetFolderScrollPx = selTopPx;
                     }
-                    else if (selIdx >= _folderScrollOffset + MainFlyoutLayout.MaxVisibleFolderRows)
+                    else if (selTopPx + rowPx > _targetFolderScrollPx + visHeightPx)
                     {
-                        _folderScrollOffset = selIdx - MainFlyoutLayout.MaxVisibleFolderRows + 1;
+                        _targetFolderScrollPx = selTopPx + rowPx - visHeightPx;
                     }
-                    _folderScrollOffset = Math.Clamp(_folderScrollOffset, 0, maxOff);
+                    _targetFolderScrollPx = Math.Clamp(_targetFolderScrollPx, 0f, maxPx);
+                    _folderScrollPx = _targetFolderScrollPx;
                 }
+                SyncAnimationTargetsAndSchedule();
                 break;
 
             case FlyoutHitKind.FolderDropdownBackdrop:
@@ -1815,7 +1965,8 @@ internal sealed unsafe class MainFlyoutWindow
                 if (_layout.FolderScrollbarTrackRect is { } tr && _folderOptions.Count > MainFlyoutLayout.MaxVisibleFolderRows)
                 {
                     float ratio = Math.Clamp((_lastPointerY - tr.Y) / (float)Math.Max(1, tr.Height), 0f, 1f);
-                    _folderScrollOffset = (int)MathF.Round(ratio * (_folderOptions.Count - MainFlyoutLayout.MaxVisibleFolderRows));
+                    _targetFolderScrollPx = ratio * _layout.MaxFolderScrollPx;
+                    SyncAnimationTargetsAndSchedule();
                 }
                 break;
 
@@ -1827,7 +1978,10 @@ internal sealed unsafe class MainFlyoutWindow
                     _selectedFolderLabel = opt.Name;
                     _folderDropdownOpen = false;
                     _scrollOffset = 0;
+                    _scrollPx = 0f;
+                    _targetScrollPx = 0f;
                     RebuildItems();
+                    SyncAnimationTargetsAndSchedule();
                 }
                 break;
 
@@ -1837,6 +1991,7 @@ internal sealed unsafe class MainFlyoutWindow
                 _renamingFolderId = null;
                 _folderPromptInput.Clear();
                 _folderPromptError = string.Empty;
+                SyncAnimationTargetsAndSchedule();
                 break;
 
             case FlyoutHitKind.FolderRenamePill:
@@ -1849,6 +2004,7 @@ internal sealed unsafe class MainFlyoutWindow
                     _folderPromptInput.Clear();
                     foreach (char ch in opt.Name) _folderPromptInput.AppendChar(ch);
                     _folderPromptError = string.Empty;
+                    SyncAnimationTargetsAndSchedule();
                 }
                 break;
 
@@ -1869,6 +2025,7 @@ internal sealed unsafe class MainFlyoutWindow
             case FlyoutHitKind.AllItemsToggle:
                 _folderDropdownOpen = false;
                 _allItemsCollapsed = !_allItemsCollapsed;
+                SyncAnimationTargetsAndSchedule();
                 break;
 
             case FlyoutHitKind.ItemCard:
@@ -1877,19 +2034,23 @@ internal sealed unsafe class MainFlyoutWindow
                 {
                     _selectedCardIdx = hit.Index;
                 }
+                SyncAnimationTargetsAndSchedule();
                 break;
 
             case FlyoutHitKind.ItemCopyUser:
                 _folderDropdownOpen = false;
                 CopyItemFieldFromIndex(hit.Index, SecretFieldKind.Username);
+                SyncAnimationTargetsAndSchedule();
                 break;
             case FlyoutHitKind.ItemCopyPass:
                 _folderDropdownOpen = false;
                 CopyItemFieldFromIndex(hit.Index, SecretFieldKind.Password);
+                SyncAnimationTargetsAndSchedule();
                 break;
             case FlyoutHitKind.ItemCopyTotp:
                 _folderDropdownOpen = false;
                 CopyItemFieldFromIndex(hit.Index, SecretFieldKind.TotpCode);
+                SyncAnimationTargetsAndSchedule();
                 break;
             case FlyoutHitKind.ItemMoreMenu:
                 _folderDropdownOpen = false;
@@ -1898,12 +2059,14 @@ internal sealed unsafe class MainFlyoutWindow
                     _moreSheetItem = _filteredItems[hit.Index];
                     _deleteConfirmArmed = false;
                 }
+                SyncAnimationTargetsAndSchedule();
                 break;
 
             case FlyoutHitKind.MoreActionBackdrop:
             case FlyoutHitKind.MoreActionClose:
                 _moreSheetItem = null;
                 _deleteConfirmArmed = false;
+                SyncAnimationTargetsAndSchedule();
                 break;
             case FlyoutHitKind.MoreActionAutoType:
                 if (_moreSheetItem is not null)
@@ -1940,6 +2103,7 @@ internal sealed unsafe class MainFlyoutWindow
                     _moreSheetItem = null;
                     _deleteConfirmArmed = false;
                     _ = _coordinator.TryCopyItemField(item.Id, SecretFieldKind.Username, out _);
+                    SyncAnimationTargetsAndSchedule();
                 }
                 break;
             case FlyoutHitKind.MoreActionCopyPass:
@@ -1949,6 +2113,7 @@ internal sealed unsafe class MainFlyoutWindow
                     _moreSheetItem = null;
                     _deleteConfirmArmed = false;
                     CopyItemDirect(item, SecretFieldKind.Password);
+                    SyncAnimationTargetsAndSchedule();
                 }
                 break;
             case FlyoutHitKind.MoreActionCopyTotp:
@@ -1958,6 +2123,7 @@ internal sealed unsafe class MainFlyoutWindow
                     _moreSheetItem = null;
                     _deleteConfirmArmed = false;
                     CopyItemDirect(item, SecretFieldKind.TotpCode);
+                    SyncAnimationTargetsAndSchedule();
                 }
                 break;
             case FlyoutHitKind.MoreActionOpenUrl:
@@ -1967,6 +2133,7 @@ internal sealed unsafe class MainFlyoutWindow
                     _moreSheetItem = null;
                     _deleteConfirmArmed = false;
                     TryOpenUrl(url);
+                    SyncAnimationTargetsAndSchedule();
                 }
                 break;
             case FlyoutHitKind.MoreActionDelete:
@@ -1982,6 +2149,7 @@ internal sealed unsafe class MainFlyoutWindow
                         _moreSheetItem = null;
                         _deleteConfirmArmed = false;
                         StartAsyncDeleteItem(delId);
+                        SyncAnimationTargetsAndSchedule();
                     }
                 }
                 break;
@@ -2205,7 +2373,7 @@ internal sealed unsafe class MainFlyoutWindow
                 _coordinator.UpdateConfig(c => c.GlobalHotkey = c.GlobalHotkey switch { "Ctrl+Alt+V" => "Ctrl+Shift+V", "Ctrl+Shift+V" => "Alt+Shift+V", _ => "Ctrl+Alt+V" }, hotkeyChanged: true);
                 break;
             case FlyoutHitKind.SetThemeCycle:
-                _coordinator.UpdateConfig(c => c.Theme = c.Theme switch { ThemePreference.DarkTintedGlass => ThemePreference.System, ThemePreference.System => ThemePreference.Light, _ => ThemePreference.DarkTintedGlass }, themeChanged: true);
+                _coordinator.UpdateConfig(c => c.Theme = c.Theme switch { ThemePreference.Dark => ThemePreference.System, ThemePreference.System => ThemePreference.Light, _ => ThemePreference.Dark }, themeChanged: true);
                 break;
             case FlyoutHitKind.SetStartWithWinToggle:
                 _coordinator.UpdateConfig(c => c.StartWithWindows = !c.StartWithWindows);
@@ -2534,7 +2702,9 @@ internal sealed unsafe class MainFlyoutWindow
     {
         using var pwdUtf8 = _authPrimaryInput.ToUtf8SecretBuffer();
         _authPrimaryInput.Clear();
-        if (_coordinator.TryUnlockWithMasterPassword(pwdUtf8.AsReadOnlySpan(), enrollIntoActiveMode: false, out string msg))
+        bool shouldResealHello = _coordinator.Config.AuthMode == AuthMode.WindowsHello &&
+            !_coordinator.KeySealer.HasSealedKeyForMode(AuthMode.WindowsHello);
+        if (_coordinator.TryUnlockWithMasterPassword(pwdUtf8.AsReadOnlySpan(), enrollIntoActiveMode: shouldResealHello, out string msg))
         {
             _forceMasterPrompt = false;
             RebuildItems();
@@ -3037,7 +3207,7 @@ internal sealed unsafe class MainFlyoutWindow
 
         if (_folderDropdownOpen && _folderOptions.Count > 0)
         {
-            int maxFolderOff = Math.Max(0, _folderOptions.Count - MainFlyoutLayout.MaxVisibleFolderRows);
+            int rowPx = LayoutPrimitives.ScaleDip(30, _dpi);
             int? delta = vk switch
             {
                 Win32Methods.VK_DOWN => 1,
@@ -3048,7 +3218,8 @@ internal sealed unsafe class MainFlyoutWindow
             };
             if (delta.HasValue)
             {
-                _folderScrollOffset = Math.Clamp(_folderScrollOffset + delta.Value, 0, maxFolderOff);
+                _targetFolderScrollPx = Math.Clamp(_targetFolderScrollPx + delta.Value * rowPx, 0f, _layout.MaxFolderScrollPx);
+                SyncAnimationTargetsAndSchedule();
                 RebuildLayout();
                 Repaint();
                 return;
@@ -3064,18 +3235,37 @@ internal sealed unsafe class MainFlyoutWindow
         if (vk == Win32Methods.VK_DOWN && _filteredItems.Count > 0)
         {
             _selectedCardIdx = Math.Min(_filteredItems.Count - 1, _selectedCardIdx + 1);
-            int maxVis = Math.Max(1, _layout.VisibleCards.Count);
-            if (_selectedCardIdx >= _scrollOffset + maxVis) _scrollOffset = _selectedCardIdx - maxVis + 1;
+            EnsureSelectedCardVisible();
+            SyncAnimationTargetsAndSchedule();
             RebuildLayout();
             Repaint();
         }
         else if (vk == Win32Methods.VK_UP && _filteredItems.Count > 0)
         {
             _selectedCardIdx = Math.Max(0, _selectedCardIdx - 1);
-            if (_selectedCardIdx < _scrollOffset) _scrollOffset = _selectedCardIdx;
+            EnsureSelectedCardVisible();
+            SyncAnimationTargetsAndSchedule();
             RebuildLayout();
             Repaint();
         }
+    }
+
+    private void EnsureSelectedCardVisible()
+    {
+        if (_selectedCardIdx < 0 || _layout.ListViewportRect is not { } lv) return;
+        int cardH = LayoutPrimitives.ScaleDip(56, _dpi);
+        int pitch = LayoutPrimitives.ScaleDip(62, _dpi);
+        float top = _selectedCardIdx * pitch;
+        float bottom = top + cardH;
+        if (top < _targetScrollPx)
+        {
+            _targetScrollPx = top;
+        }
+        else if (bottom > _targetScrollPx + lv.Height)
+        {
+            _targetScrollPx = bottom - lv.Height;
+        }
+        _targetScrollPx = Math.Clamp(_targetScrollPx, 0f, _layout.MaxScrollPx);
     }
 
     private void HandleCharInput(char ch)
@@ -3090,6 +3280,8 @@ internal sealed unsafe class MainFlyoutWindow
         if (ReferenceEquals(target, _searchInput))
         {
             _scrollOffset = 0;
+            _scrollPx = 0f;
+            _targetScrollPx = 0f;
             _selectedCardIdx = 0;
             RebuildItems();
             RebuildLayout();
@@ -3171,11 +3363,19 @@ internal sealed unsafe class MainFlyoutWindow
 
                 int mx = Win32Methods.GET_X_LPARAM(lParam);
                 int my = Win32Methods.GET_Y_LPARAM(lParam);
+                bool moved = MathF.Abs(mx - inst._pointerX) >= 0.5f || MathF.Abs(my - inst._pointerY) >= 0.5f || !inst._pointerInside;
+                inst._pointerX = mx;
+                inst._pointerY = my;
+                inst._pointerInside = true;
                 var next = inst._layout.HitTest(mx, my);
                 if (next != inst._hoverHit)
                 {
                     inst._hoverHit = next;
                     inst.UpdateCloseHoverTarget();
+                    moved = true;
+                }
+                if (moved)
+                {
                     _ = Win32Methods.InvalidateRect(hwnd, null, false);
                 }
                 return 0;
@@ -3183,8 +3383,9 @@ internal sealed unsafe class MainFlyoutWindow
 
             case WM_MOUSELEAVE_CODE:
                 inst._mouseTracked = false;
-                if (inst._hoverHit is not null)
+                if (inst._pointerInside || inst._hoverHit is not null)
                 {
+                    inst._pointerInside = false;
                     inst._hoverHit = null;
                     inst.UpdateCloseHoverTarget();
                     _ = Win32Methods.InvalidateRect(hwnd, null, false);
@@ -3224,7 +3425,7 @@ internal sealed unsafe class MainFlyoutWindow
                 if (inst._activeTab == MainFlyoutTab.Vault && inst._coordinator.IsUnlocked)
                 {
                     int delta = Win32Methods.GET_WHEEL_DELTA_WPARAM(wParam);
-                    int step = delta > 0 ? -1 : 1;
+                    float notches = -delta / 120f;
 
                     if (inst._folderDropdownOpen && inst._layout.FolderDropdownRect is { } fdr)
                     {
@@ -3237,33 +3438,29 @@ internal sealed unsafe class MainFlyoutWindow
                         bool overFolderUi = fdr.Contains(pt.X, pt.Y) || (inst._layout.FolderSelectorRect is { } fs && fs.Contains(pt.X, pt.Y));
                         if (overFolderUi)
                         {
-                            if (inst._folderOptions.Count > MainFlyoutLayout.MaxVisibleFolderRows)
+                            if (inst._layout.MaxFolderScrollPx > 0)
                             {
-                                int maxFolderOff = Math.Max(0, inst._folderOptions.Count - MainFlyoutLayout.MaxVisibleFolderRows);
-                                inst._folderScrollOffset = Math.Clamp(inst._folderScrollOffset + step, 0, maxFolderOff);
-                                inst.RebuildLayout();
-                                inst.Repaint();
+                                float stepPx = notches * LayoutPrimitives.ScaleDip(36, inst._dpi);
+                                inst._targetFolderScrollPx = Math.Clamp(inst._targetFolderScrollPx + stepPx, 0f, inst._layout.MaxFolderScrollPx);
+                                inst.SyncAnimationTargetsAndSchedule();
                             }
                             return 0;
                         }
                     }
 
-                    if (inst._filteredItems.Count > 0)
+                    if (inst._layout.MaxScrollPx > 0)
                     {
-                        int maxVis = Math.Max(1, inst._layout.VisibleCards.Count);
-                        int maxOff = Math.Max(0, inst._filteredItems.Count - maxVis);
-                        inst._scrollOffset = Math.Clamp(inst._scrollOffset + step, 0, maxOff);
-                        inst.RebuildLayout();
-                        inst.Repaint();
+                        float stepPx = notches * LayoutPrimitives.ScaleDip(54, inst._dpi);
+                        inst._targetScrollPx = Math.Clamp(inst._targetScrollPx + stepPx, 0f, inst._layout.MaxScrollPx);
+                        inst.SyncAnimationTargetsAndSchedule();
                     }
                 }
-                else if (inst._activeTab == MainFlyoutTab.Settings)
+                else if (inst._activeTab == MainFlyoutTab.Settings && inst._layout.MaxSettingsScrollPx > 0)
                 {
                     int delta = Win32Methods.GET_WHEEL_DELTA_WPARAM(wParam);
-                    int step = delta > 0 ? -1 : 1;
-                    inst._settingsScrollOffset = Math.Clamp(inst._settingsScrollOffset + step, 0, Math.Max(0, inst._layout.MaxSettingsScrollOffset));
-                    inst.RebuildLayout();
-                    inst.Repaint();
+                    float stepPx = (-delta / 120f) * LayoutPrimitives.ScaleDip(48, inst._dpi);
+                    inst._targetSettingsScrollPx = Math.Clamp(inst._targetSettingsScrollPx + stepPx, 0f, inst._layout.MaxSettingsScrollPx);
+                    inst.SyncAnimationTargetsAndSchedule();
                 }
                 return 0;
 

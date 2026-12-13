@@ -72,7 +72,8 @@ public sealed class ContextMenuLayout
         int pinnedCount,
         bool hasToast,
         bool switchVaultExpanded = false,
-        int profileCount = 0)
+        int profileCount = 0,
+        float? switchVaultProgress = null)
     {
         int S(int dip) => LayoutPrimitives.ScaleDip(dip, dpi);
 
@@ -152,20 +153,32 @@ public sealed class ContextMenuLayout
 
         TrayRect? switchDrawerRect = null;
         var switchProfileRows = new List<(TrayRect, int)>();
-        if (switchVaultExpanded && profileCount > 0)
+        float effProgress = Math.Clamp(switchVaultProgress ?? (switchVaultExpanded ? 1f : 0f), 0f, 1f);
+        if ((switchVaultExpanded || effProgress > 0.01f) && profileCount > 0)
         {
             int vis = Math.Min(MaxVisibleSwitchProfiles, profileCount);
             int pRowH = S(26);
             int pRowGap = S(2);
             int dPad = S(4);
-            int drawerH = dPad * 2 + vis * pRowH + Math.Max(0, vis - 1) * pRowGap;
+            int fullDrawerH = dPad * 2 + vis * pRowH + Math.Max(0, vis - 1) * pRowGap;
+            float eased = 1f - MathF.Pow(1f - effProgress, 3f);
+            int drawerH = Math.Max(1, (int)MathF.Round(fullDrawerH * eased));
             switchDrawerRect = new TrayRect(cardX + S(4), y, cardW - S(8), drawerH);
-            int py = y + dPad;
+            int slideY = (int)MathF.Round((1f - eased) * S(6));
+            int py = y + dPad - slideY;
             for (int i = 0; i < vis; i++)
             {
                 var pr = new TrayRect(switchDrawerRect.Value.X + dPad, py, switchDrawerRect.Value.Width - dPad * 2, pRowH);
                 switchProfileRows.Add((pr, i));
-                hits.Add(new ContextHitRegion(ContextHitKind.SwitchVaultProfile, pr, i));
+                if (effProgress > 0.25f)
+                {
+                    int cy0 = Math.Max(pr.Y, switchDrawerRect.Value.Y);
+                    int cy1 = Math.Min(pr.Bottom, switchDrawerRect.Value.Bottom);
+                    if (cy1 > cy0)
+                    {
+                        hits.Add(new ContextHitRegion(ContextHitKind.SwitchVaultProfile, new TrayRect(pr.X, cy0, pr.Width, cy1 - cy0), i));
+                    }
+                }
                 py += pRowH + pRowGap;
             }
             y += drawerH + S(4);

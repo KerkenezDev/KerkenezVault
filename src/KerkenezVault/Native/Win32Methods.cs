@@ -102,6 +102,7 @@ internal static unsafe class Win32Methods
 
     public const uint TME_LEAVE = 0x0000_0002;
     public const int TRANSPARENT = 1;
+    public const int HALFTONE = 4;
     public const uint SRCCOPY = 0x00CC_0020;
 
     public const uint DT_LEFT = 0x0000_0000;
@@ -433,6 +434,15 @@ internal static unsafe class Win32Methods
     [DllImport("gdi32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool BitBlt(nint hdc, int x, int y, int cx, int cy, nint hdcSrc, int x1, int y1, uint rop);
+
+    [DllImport("gdi32.dll")]
+    public static extern int SetStretchBltMode(nint hdc, int mode);
+
+    [DllImport("gdi32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool StretchBlt(
+        nint hdcDest, int xDest, int yDest, int wDest, int hDest,
+        nint hdcSrc, int xSrc, int ySrc, int wSrc, int hSrc, uint rop);
 
     [DllImport("gdi32.dll", CharSet = CharSet.Unicode)]
     public static extern nint CreateFontW(

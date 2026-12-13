@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using KerkenezVault.Core.Config;
 using KerkenezVault.Core.Search;
 using KerkenezVault.Core.Security;
 using KerkenezVault.Tray;
@@ -152,25 +153,42 @@ public sealed class SecurityAndKeySealerTests : IDisposable
         byte[] key64 = MakeTestKey64();
         UserConsentResult nextConsent = UserConsentResult.Verified;
         var sealer = new KeySealer(_tempDir, consentPrompt: (_, _) => nextConsent);
-
-        var seal = sealer.SealWithWindowsHello(key64, allowDpapiFallback: true);
-        Assert.True(seal.Succeeded);
-
-        var ok = sealer.UnsealWithWindowsHello(allowDpapiFallback: true);
-        Assert.Equal(UnsealStatus.Success, ok.Status);
-        Assert.NotNull(ok.KeyBuffer);
-        using (ok.KeyBuffer!)
+        try
         {
-            Assert.True(CryptographicOperations.FixedTimeEquals(ok.KeyBuffer.AsReadOnlySpan(), key64));
-        }
+            var seal = sealer.SealWithWindowsHello(key64, allowDpapiFallback: true);
+            Assert.True(seal.Succeeded);
 
-        if (!ok.IsHardwareBacked)
-        {
-            nextConsent = UserConsentResult.Cancelled;
-            var cancelled = sealer.UnsealWithWindowsHello(allowDpapiFallback: true);
-            Assert.Equal(UnsealStatus.Cancelled, cancelled.Status);
-            Assert.Null(cancelled.KeyBuffer);
+            var ok = sealer.UnsealWithWindowsHello(allowDpapiFallback: true);
+            Assert.Equal(UnsealStatus.Success, ok.Status);
+            Assert.NotNull(ok.KeyBuffer);
+            using (ok.KeyBuffer!)
+            {
+                Assert.True(CryptographicOperations.FixedTimeEquals(ok.KeyBuffer.AsReadOnlySpan(), key64));
+            }
+
+            if (!ok.IsHardwareBacked)
+            {
+                nextConsent = UserConsentResult.Cancelled;
+                var cancelled = sealer.UnsealWithWindowsHello(allowDpapiFallback: true);
+                Assert.Equal(UnsealStatus.Cancelled, cancelled.Status);
+                Assert.Null(cancelled.KeyBuffer);
+            }
         }
+        finally
+        {
+            sealer.ClearSealedKey();
+        }
+    }
+
+    [Fact]
+    public void KeySealer_Isolates_Ksp_KeyName_Outside_DefaultDataDirectory()
+    {
+        var testSealer = new KeySealer(_tempDir);
+        Assert.NotEqual("KerkenezVault_KeyWrap_v1", testSealer.EffectiveKeyName);
+        Assert.StartsWith("KerkenezVault_KeyWrap_v1_dir_", testSealer.EffectiveKeyName, StringComparison.Ordinal);
+
+        var prodSealer = new KeySealer(VaultPaths.DefaultDataDirectory);
+        Assert.Equal("KerkenezVault_KeyWrap_v1", prodSealer.EffectiveKeyName);
     }
 
     [Fact]
@@ -178,36 +196,43 @@ public sealed class SecurityAndKeySealerTests : IDisposable
     {
         byte[] key64 = MakeTestKey64();
         var sealer = new KeySealer(_tempDir, pinMemoryKiB: 1024, pinIterations: 2, pinParallelism: 1, consentPrompt: (_, _) => UserConsentResult.Verified);
-
-        Assert.True(sealer.SealWithPin(key64, "5678".AsSpan()).Succeeded);
-        Assert.True(sealer.HasSealedKeyForMode(AuthMode.CustomPin));
-        Assert.False(sealer.HasSealedKeyForMode(AuthMode.WindowsHello));
-
-        // Sealing Windows Hello preserves the PIN key so inline PIN fallback remains usable
-        Assert.True(sealer.SealWithWindowsHello(key64, allowDpapiFallback: true).Succeeded);
-        Assert.True(sealer.HasSealedKeyForMode(AuthMode.WindowsHello));
-        Assert.True(sealer.HasSealedKeyForMode(AuthMode.CustomPin));
-
-        var helloRes = sealer.UnsealWithWindowsHello(allowDpapiFallback: true);
-        Assert.Equal(UnsealStatus.Success, helloRes.Status);
-        helloRes.KeyBuffer?.Dispose();
-
-        var pinRes = sealer.UnsealWithPin("5678".AsSpan());
-        Assert.Equal(UnsealStatus.Success, pinRes.Status);
-        pinRes.KeyBuffer?.Dispose();
-
-        // Coordinator switching from CustomPin -> WindowsHello while unlocked auto-seals Windows Hello
         string coordDir = Path.Combine(_tempDir, "coord");
         using var coord = new VaultCoordinator(coordDir);
-        coord.SwitchToDemoVault();
-        Assert.True(coord.TryEnrollPin("demo"u8, "4321", out string err), err);
-        Assert.True(coord.IsUnlocked);
-        Assert.True(coord.KeySealer.HasSealedKeyForMode(AuthMode.CustomPin));
+        try
+        {
+            Assert.True(sealer.SealWithPin(key64, "5678".AsSpan()).Succeeded);
+            Assert.True(sealer.HasSealedKeyForMode(AuthMode.CustomPin));
+            Assert.False(sealer.HasSealedKeyForMode(AuthMode.WindowsHello));
 
-        Assert.True(coord.TrySwitchAuthMode(AuthMode.WindowsHello, out string switchMsg), switchMsg);
-        Assert.Equal(AuthMode.WindowsHello, coord.Config.AuthMode);
-        Assert.True(coord.KeySealer.HasSealedKeyForMode(AuthMode.WindowsHello));
-        Assert.True(coord.KeySealer.HasSealedKeyForMode(AuthMode.CustomPin));
+            // Sealing Windows Hello preserves the PIN key so inline PIN fallback remains usable
+            Assert.True(sealer.SealWithWindowsHello(key64, allowDpapiFallback: true).Succeeded);
+            Assert.True(sealer.HasSealedKeyForMode(AuthMode.WindowsHello));
+            Assert.True(sealer.HasSealedKeyForMode(AuthMode.CustomPin));
+
+            var helloRes = sealer.UnsealWithWindowsHello(allowDpapiFallback: true);
+            Assert.Equal(UnsealStatus.Success, helloRes.Status);
+            helloRes.KeyBuffer?.Dispose();
+
+            var pinRes = sealer.UnsealWithPin("5678".AsSpan());
+            Assert.Equal(UnsealStatus.Success, pinRes.Status);
+            pinRes.KeyBuffer?.Dispose();
+
+            // Coordinator switching from CustomPin -> WindowsHello while unlocked auto-seals Windows Hello
+            coord.SwitchToDemoVault();
+            Assert.True(coord.TryEnrollPin("demo"u8, "4321", out string err), err);
+            Assert.True(coord.IsUnlocked);
+            Assert.True(coord.KeySealer.HasSealedKeyForMode(AuthMode.CustomPin));
+
+            Assert.True(coord.TrySwitchAuthMode(AuthMode.WindowsHello, out string switchMsg), switchMsg);
+            Assert.Equal(AuthMode.WindowsHello, coord.Config.AuthMode);
+            Assert.True(coord.KeySealer.HasSealedKeyForMode(AuthMode.WindowsHello));
+            Assert.True(coord.KeySealer.HasSealedKeyForMode(AuthMode.CustomPin));
+        }
+        finally
+        {
+            sealer.ClearSealedKey();
+            coord.KeySealer.ClearSealedKey();
+        }
     }
 
     [Fact]
