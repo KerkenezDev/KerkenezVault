@@ -1,9 +1,16 @@
 bin/
 obj/
 publish/
+dist/
 .vs/
 *.user
 *.suo
 *.db
+*.pdb
 *.log
+*.kdbx
+*.kdbx.bak
+*.keyx
+*.env
+sealed_*.json
 TestResults/

@@ -46,7 +46,7 @@ public sealed class MockVaultProvider : IVaultWritableProvider
 
         _entries =
         [
-            new MockEntry { Id = "mock-1", FolderId = "f-dev", Name = "GitHub", Username = "ismail@kerkenez.dev", Password = "Mock-Gh!94xLp#2026", Totp = SampleTotpSeed, PrimaryUri = "https://github.com", Favorite = true },
+            new MockEntry { Id = "mock-1", FolderId = "f-dev", Name = "GitHub", Username = "dev@example.com", Password = "Mock-Gh!94xLp#2026", Totp = SampleTotpSeed, PrimaryUri = "https://github.com", Favorite = true },
             new MockEntry { Id = "mock-2", FolderId = "f-work", Name = "Proxmox Homelab", Username = "root@pam", Password = "Mock-Pve$82zQw!99", Totp = SampleTotpSeed, PrimaryUri = "https://10.0.0.10:8006", Favorite = true },
             new MockEntry { Id = "mock-3", FolderId = "f-work", Name = "Vaultwarden Admin", Username = "admin@vault.local", Password = "Mock-Admin!Reprompt#77", PrimaryUri = "https://vault.local/admin", Reprompt = true },
             new MockEntry { Id = "mock-4", FolderId = "f-finance", Name = "Steam Desktop", Username = "kerkenez_user", Password = "Mock-Steam!55kM", Totp = SampleTotpSeed, PrimaryUri = "steam://store" },

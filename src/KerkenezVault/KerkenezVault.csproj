@@ -3,6 +3,13 @@
     <OutputType>WinExe</OutputType>
     <AssemblyName>KerkenezVault</AssemblyName>
     <TargetFramework>net10.0-windows</TargetFramework>
+    <Version>0.1.0</Version>
+    <AssemblyVersion>0.1.0.0</AssemblyVersion>
+    <FileVersion>0.1.0.0</FileVersion>
+    <Product>KerkenezVault</Product>
+    <Company>KerkenezVault Contributors</Company>
+    <Description>Lightweight native Windows system-tray password vault</Description>
+    <Copyright>Copyright (c) 2026 KerkenezVault Contributors</Copyright>
     <PublishAot>true</PublishAot>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Nullable>enable</Nullable>
@@ -16,6 +23,17 @@
     <BuiltInComInteropSupport>false</BuiltInComInteropSupport>
     <InvariantGlobalization>true</InvariantGlobalization>
   </PropertyGroup>
+
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+    <NativeDebugSymbols>false</NativeDebugSymbols>
+    <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(Configuration)' == 'Release'">
+    <LinkerArg Include="/DEBUG:NONE" />
+  </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\KerkenezVault.Core\KerkenezVault.Core.csproj" />

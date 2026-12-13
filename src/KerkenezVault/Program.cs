@@ -12,6 +12,7 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        TaskScheduler.UnobservedTaskException += static (_, e) => e.SetObserved();
         LazyWin32.EnablePerMonitorDpiAwareness();
         var hardening = ProcessHardening.ApplyStartupMitigations();
 

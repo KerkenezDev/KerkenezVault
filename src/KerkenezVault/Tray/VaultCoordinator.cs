@@ -1088,6 +1088,16 @@ public sealed class VaultCoordinator : IDisposable
             }
             return res;
         }
+        catch (Exception ex)
+        {
+            string errMsg = $"Sync failed: {ex.Message}";
+            lock (_gate)
+            {
+                _statusMessage = errMsg;
+            }
+            SetToast(errMsg);
+            return new SyncResult(false, false, DateTimeOffset.UtcNow, ex.Message);
+        }
         finally
         {
             lock (_gate) _isSyncing = false;

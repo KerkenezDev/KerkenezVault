@@ -114,12 +114,12 @@ public sealed class KeePassKdbxTests : IDisposable
             {
                 Name = "GitHub Prod",
                 FolderId = folderRes.EntityId,
-                Username = "ismail@kerkenez.dev",
+                Username = "alice@example.com",
                 PrimaryUri = "https://github.com",
                 Favorite = true,
                 Reprompt = true,
                 PasswordChars = SecretBuffer.FromChars("InitPass-111"),
-                TotpChars = SecretBuffer.FromChars("otpauth://totp/GitHub:ismail?secret=JBSWY3DPEHPK3PXP&issuer=GitHub"),
+                TotpChars = SecretBuffer.FromChars("otpauth://totp/GitHub:alice?secret=JBSWY3DPEHPK3PXP&issuer=GitHub"),
                 NotesChars = SecretBuffer.FromChars("Production deploy token")
             };
             var createRes = await provider.CreateItemAsync(draft, keyBuf.AsReadOnlySpan().ToArray());
@@ -130,12 +130,12 @@ public sealed class KeePassKdbxTests : IDisposable
                 Id = createRes.EntityId,
                 Name = "GitHub Prod",
                 FolderId = folderRes.EntityId,
-                Username = "ismail@kerkenez.dev",
+                Username = "alice@example.com",
                 PrimaryUri = "https://github.com",
                 Favorite = true,
                 Reprompt = true,
                 PasswordChars = SecretBuffer.FromChars("RotatedPass-222"),
-                TotpChars = SecretBuffer.FromChars("otpauth://totp/GitHub:ismail?secret=JBSWY3DPEHPK3PXP&issuer=GitHub"),
+                TotpChars = SecretBuffer.FromChars("otpauth://totp/GitHub:alice?secret=JBSWY3DPEHPK3PXP&issuer=GitHub"),
                 NotesChars = SecretBuffer.FromChars("Rotated notes")
             };
             var updateRes = await provider.UpdateItemAsync(editDraft, keyBuf.AsReadOnlySpan().ToArray());
@@ -166,7 +166,7 @@ public sealed class KeePassKdbxTests : IDisposable
 
             var item = snap.Items[0];
             Assert.Equal("GitHub Prod", item.Name);
-            Assert.Equal("ismail@kerkenez.dev", item.Username);
+            Assert.Equal("alice@example.com", item.Username);
             Assert.True(item.Favorite);
             Assert.True(item.Reprompt);
             Assert.True(item.HasPassword);

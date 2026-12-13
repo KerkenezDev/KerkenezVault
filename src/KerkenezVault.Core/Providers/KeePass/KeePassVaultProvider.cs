@@ -763,17 +763,24 @@ public sealed class KeePassVaultProvider : IVaultWritableProvider, IDisposable
             return;
         }
 
-        _debounceTimer = new Timer(_ => CheckExternalModificationDebounced(), null, Timeout.Infinite, Timeout.Infinite);
-        var watcher = new FileSystemWatcher(dir, fileName)
+        try
         {
-            NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.Size | NotifyFilters.CreationTime,
-            IncludeSubdirectories = false,
-            EnableRaisingEvents = true
-        };
-        watcher.Changed += OnWatcherEvent;
-        watcher.Created += OnWatcherEvent;
-        watcher.Renamed += OnWatcherEvent;
-        _watcher = watcher;
+            _debounceTimer = new Timer(_ => CheckExternalModificationDebounced(), null, Timeout.Infinite, Timeout.Infinite);
+            var watcher = new FileSystemWatcher(dir, fileName)
+            {
+                NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.Size | NotifyFilters.CreationTime,
+                IncludeSubdirectories = false,
+                EnableRaisingEvents = true
+            };
+            watcher.Changed += OnWatcherEvent;
+            watcher.Created += OnWatcherEvent;
+            watcher.Renamed += OnWatcherEvent;
+            _watcher = watcher;
+        }
+        catch
+        {
+            StopWatcherLocked();
+        }
     }
 
     private void StopWatcherLocked()
@@ -797,7 +804,13 @@ public sealed class KeePassVaultProvider : IVaultWritableProvider, IDisposable
         {
             if (_disposed || _loadedDb is null || _savingInProgress) return;
             if (Environment.TickCount64 < _ignoreWatcherUntilTick) return;
-            _debounceTimer?.Change(300, Timeout.Infinite);
+            try
+            {
+                _debounceTimer?.Change(300, Timeout.Infinite);
+            }
+            catch (ObjectDisposedException)
+            {
+            }
         }
     }
 

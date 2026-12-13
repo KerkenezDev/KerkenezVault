@@ -356,13 +356,15 @@ internal sealed unsafe class TrayHost : IDisposable
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
     private static nint WndProc(nint hwnd, uint msg, nuint wParam, nint lParam)
     {
-        var host = s_instance;
-        if (host is null || (host._hwnd != 0 && host._hwnd != hwnd))
+        try
         {
-            return Win32Methods.DefWindowProcW(hwnd, msg, wParam, lParam);
-        }
+            var host = s_instance;
+            if (host is null || (host._hwnd != 0 && host._hwnd != hwnd))
+            {
+                return Win32Methods.DefWindowProcW(hwnd, msg, wParam, lParam);
+            }
 
-        if (host._wmTaskbarCreated != 0 && msg == host._wmTaskbarCreated)
+            if (host._wmTaskbarCreated != 0 && msg == host._wmTaskbarCreated)
         {
             host.AddTrayIcon();
             return 0;
@@ -480,6 +482,10 @@ internal sealed unsafe class TrayHost : IDisposable
             case Win32Methods.WM_DESTROY:
                 Win32Methods.PostQuitMessage(0);
                 return 0;
+            }
+        }
+        catch
+        {
         }
 
         return Win32Methods.DefWindowProcW(hwnd, msg, wParam, lParam);

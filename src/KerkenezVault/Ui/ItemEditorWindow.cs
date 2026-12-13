@@ -656,28 +656,36 @@ internal sealed unsafe class ItemEditorWindow
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
     private static nint WndProc(nint hwnd, uint msg, nuint wParam, nint lParam)
     {
-        var inst = s_active;
-        if (inst is null || inst._hwnd != hwnd)
+        try
         {
-            return Win32Methods.DefWindowProcW(hwnd, msg, wParam, lParam);
-        }
-
-        switch (msg)
-        {
-            case Win32Methods.WM_ERASEBKGND:
-                return 1;
-            case Win32Methods.WM_PAINT:
+            var inst = s_active;
+            if (inst is null || inst._hwnd != hwnd)
             {
-                Win32Methods.PAINTSTRUCT ps;
-                nint hdc = Win32Methods.BeginPaint(hwnd, &ps);
-                if (inst._canvas is not null && inst._fonts is not null)
-                {
-                    inst.RenderEditor();
-                    _ = Win32Methods.BitBlt(hdc, 0, 0, inst._canvas.Width, inst._canvas.Height, inst._canvas.Hdc, 0, 0, Win32Methods.SRCCOPY);
-                }
-                _ = Win32Methods.EndPaint(hwnd, &ps);
-                return 0;
+                return Win32Methods.DefWindowProcW(hwnd, msg, wParam, lParam);
             }
+
+            switch (msg)
+            {
+                case Win32Methods.WM_ERASEBKGND:
+                    return 1;
+                case Win32Methods.WM_PAINT:
+                {
+                    Win32Methods.PAINTSTRUCT ps;
+                    nint hdc = Win32Methods.BeginPaint(hwnd, &ps);
+                    try
+                    {
+                        if (inst._canvas is not null && inst._fonts is not null)
+                        {
+                            inst.RenderEditor();
+                            _ = Win32Methods.BitBlt(hdc, 0, 0, inst._canvas.Width, inst._canvas.Height, inst._canvas.Hdc, 0, 0, Win32Methods.SRCCOPY);
+                        }
+                    }
+                    finally
+                    {
+                        _ = Win32Methods.EndPaint(hwnd, &ps);
+                    }
+                    return 0;
+                }
             case Win32Methods.WM_MOUSEMOVE:
             {
                 if (!inst._mouseTracked)
@@ -752,6 +760,10 @@ internal sealed unsafe class ItemEditorWindow
                     return 0;
                 }
                 break;
+            }
+        }
+        catch
+        {
         }
         return Win32Methods.DefWindowProcW(hwnd, msg, wParam, lParam);
     }

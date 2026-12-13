@@ -299,7 +299,7 @@ public sealed class BitwardenWriteAndSyncTests
             {
                 Name = "New Bank",
                 FolderId = folderRes.EntityId,
-                Username = "ismail",
+                Username = "alice",
                 PrimaryUri = "https://bank.example.com",
                 Favorite = true,
                 PasswordChars = SecretBuffer.FromChars("BankPass!123")
