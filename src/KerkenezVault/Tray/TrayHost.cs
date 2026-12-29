@@ -31,6 +31,7 @@ internal sealed unsafe class TrayHost : IDisposable
     private nint _hwnd;
     private uint _wmTaskbarCreated;
     private uint _wmToggleFlyout;
+    private uint _wmRequestExit;
     private long _lastPopupDismissTick;
     private bool _exiting;
 
@@ -79,6 +80,7 @@ internal sealed unsafe class TrayHost : IDisposable
 
         _wmTaskbarCreated = Win32Methods.RegisterWindowMessageW("TaskbarCreated");
         _wmToggleFlyout = Win32Methods.RegisterWindowMessageW("KerkenezVault_ToggleFlyout");
+        _wmRequestExit = Win32Methods.RegisterWindowMessageW("KerkenezVault_RequestExit");
 
         _ = Win32Methods.WTSRegisterSessionNotification(_hwnd, Win32Methods.NOTIFY_FOR_THIS_SESSION);
 
@@ -373,6 +375,12 @@ internal sealed unsafe class TrayHost : IDisposable
         if (host._wmToggleFlyout != 0 && msg == host._wmToggleFlyout)
         {
             host.OpenMainFlyout(MainFlyoutTab.Vault);
+            return 0;
+        }
+
+        if (host._wmRequestExit != 0 && msg == host._wmRequestExit)
+        {
+            host._coordinator.RequestCleanExit();
             return 0;
         }
 

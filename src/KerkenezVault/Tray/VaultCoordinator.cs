@@ -8,6 +8,7 @@ using KerkenezVault.Core.Providers.Bitwarden;
 using KerkenezVault.Core.Providers.KeePass;
 using KerkenezVault.Core.Search;
 using KerkenezVault.Core.Security;
+using KerkenezVault.Core.SystemIntegration;
 using KerkenezVault.Ui;
 
 namespace KerkenezVault.Tray;
@@ -1322,6 +1323,35 @@ public sealed class VaultCoordinator : IDisposable
                 ClearFlyoutResumeStateLocked();
             }
         }
+    }
+
+    public ShortcutStatus GetShortcutStatus() => AppIntegrationService.GetShortcutStatus();
+
+    public bool TryCreateStartMenuAndDesktopShortcuts(out string message)
+    {
+        var before = AppIntegrationService.GetShortcutStatus();
+        var (startOk, deskOk) = AppIntegrationService.CreateStartMenuAndDesktopShortcuts();
+        if (startOk && deskOk)
+        {
+            message = (before.StartMenuExists && before.DesktopExists)
+                ? "Shortcuts refreshed."
+                : "Start Menu & Desktop shortcuts added.";
+            SetToast(message);
+            return true;
+        }
+
+        if (startOk || deskOk)
+        {
+            message = startOk
+                ? "Start Menu added; Desktop shortcut failed."
+                : "Desktop added; Start Menu shortcut failed.";
+            SetToast(message);
+            return true;
+        }
+
+        message = "Could not create shortcuts.";
+        SetToast(message);
+        return false;
     }
 
     public void OpenConfigFolderInExplorer()

@@ -151,6 +151,7 @@ public enum FlyoutHitKind
     SetHotkeyCycle,
     SetThemeCycle,
     SetStartWithWinToggle,
+    SetCreateShortcuts,
     SetIncludeNotesToggle,
     SetOpenConfigFolder
 }
@@ -949,6 +950,7 @@ public sealed class MainFlyoutLayout
                 (FlyoutHitKind.SetHotkeyCycle, "Global Hotkey"),
                 (FlyoutHitKind.SetThemeCycle, "Theme"),
                 (FlyoutHitKind.SetStartWithWinToggle, "Start with Windows"),
+                (FlyoutHitKind.SetCreateShortcuts, "Start Menu & Desktop"),
                 (FlyoutHitKind.SetIncludeNotesToggle, "Include Secure Notes"),
                 (FlyoutHitKind.SetOpenConfigFolder, "Open Config Folder")
             ];

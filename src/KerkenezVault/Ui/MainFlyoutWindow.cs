@@ -1472,6 +1472,7 @@ internal sealed unsafe class MainFlyoutWindow
                     FlyoutHitKind.SetUiGraceCycle => _coordinator.FormatUiGraceLabel(),
                     FlyoutHitKind.SetHotkeyCycle => cfg.GlobalHotkey,
                     FlyoutHitKind.SetThemeCycle => cfg.Theme.ToString(),
+                    FlyoutHitKind.SetCreateShortcuts => _coordinator.GetShortcutStatus() is { StartMenuExists: true, DesktopExists: true } ? "Added" : "Add Shortcuts",
                     FlyoutHitKind.SetOpenConfigFolder => "Open…",
                     _ => string.Empty
                 };
@@ -1481,7 +1482,11 @@ internal sealed unsafe class MainFlyoutWindow
                 c.StrokeRoundedRect(vp, S(5), 1f, t.Divider);
                 Rgba8 valCol = kind == FlyoutHitKind.SetAuthModeCycle && cfg.AuthMode == AuthMode.ZeroPromptUnsafe
                     ? t.DangerText
-                    : (kind == FlyoutHitKind.SetSignInOrOut && status.IsConfigured ? t.DangerText : t.TextSecondary);
+                    : (kind == FlyoutHitKind.SetSignInOrOut && status.IsConfigured
+                        ? t.DangerText
+                        : (kind == FlyoutHitKind.SetCreateShortcuts
+                            ? (_coordinator.GetShortcutStatus() is { StartMenuExists: true, DesktopExists: true } ? t.StatusUnlocked : t.Accent)
+                            : t.TextSecondary));
                 c.DrawText(val, f.Micro, valCol, new TrayRect(vp.X + S(4), vp.Y, vp.Width - S(8), vp.Height), Win32Methods.DT_CENTER | Win32Methods.DT_END_ELLIPSIS);
             }
         }
@@ -2377,6 +2382,9 @@ internal sealed unsafe class MainFlyoutWindow
                 break;
             case FlyoutHitKind.SetStartWithWinToggle:
                 _coordinator.UpdateConfig(c => c.StartWithWindows = !c.StartWithWindows);
+                break;
+            case FlyoutHitKind.SetCreateShortcuts:
+                _ = _coordinator.TryCreateStartMenuAndDesktopShortcuts(out _);
                 break;
             case FlyoutHitKind.SetIncludeNotesToggle:
                 _coordinator.UpdateConfig(c => c.IncludeSecureNotes = !c.IncludeSecureNotes);

@@ -135,6 +135,12 @@ internal static unsafe class Win32Methods
     public const uint NIIF_WARNING = 0x0000_0002;
     public const uint NIIF_ERROR = 0x0000_0003;
 
+    public const uint MB_OK = 0x0000_0000;
+    public const uint MB_YESNO = 0x0000_0004;
+    public const uint MB_ICONQUESTION = 0x0000_0020;
+    public const uint MB_ICONINFORMATION = 0x0000_0040;
+    public const int IDYES = 6;
+
     [StructLayout(LayoutKind.Sequential)]
     public struct RECT
     {
@@ -308,6 +314,9 @@ internal static unsafe class Win32Methods
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern uint RegisterWindowMessageW(string lpString);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern int MessageBoxW(nint hWnd, string lpText, string lpCaption, uint uType);
 
     [DllImport("user32.dll")]
     public static extern nuint SetTimer(nint hWnd, nuint nIDEvent, uint uElapse, nint lpTimerFunc);

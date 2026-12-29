@@ -718,4 +718,48 @@ public sealed class UiLayoutAndDibTests
         Assert.Null(ctxClosed.SwitchVaultDrawerRect);
         Assert.InRange(ctxHalf.SwitchVaultDrawerRect.Value.Height, 1, ctxFull.SwitchVaultDrawerRect.Value.Height - 1);
     }
+
+    [Theory]
+    [InlineData(96)]
+    [InlineData(120)]
+    [InlineData(144)]
+    [InlineData(192)]
+    public void Settings_Includes_CreateShortcuts_Row_Without_Overlaps(int dpi)
+    {
+        var layout = MainFlyoutLayout.Build(
+            dpi,
+            MainFlyoutTab.Settings,
+            GeneratorSubTab.Password,
+            isUnlocked: false,
+            showSignInForm: false,
+            LoginServerPreset.BitwardenUs,
+            showTwoFactorInput: false,
+            needsEnrollment: false,
+            AuthMode.MasterPassword,
+            isRepromptOpen: false,
+            folderDropdownOpen: false,
+            folderOptionCount: 0,
+            allItemsCollapsed: false,
+            itemCount: 0,
+            scrollOffset: 0,
+            hasSearchQuery: false,
+            hasMoreSheet: false,
+            moreSheetHasTotp: false,
+            moreSheetHasUrl: false,
+            hasToast: false,
+            settingsScrollOffset: 99);
+
+        var shortcutRow = layout.SettingsRows.FirstOrDefault(r => r.Kind == FlyoutHitKind.SetCreateShortcuts);
+        Assert.Equal(FlyoutHitKind.SetCreateShortcuts, shortcutRow.Kind);
+        Assert.Equal("Start Menu & Desktop", shortcutRow.Label);
+
+        for (int i = 0; i < layout.SettingsRows.Count - 1; i++)
+        {
+            Assert.False(layout.SettingsRows[i].Rect.Intersects(layout.SettingsRows[i + 1].Rect));
+        }
+
+        int cx = shortcutRow.Rect.X + shortcutRow.Rect.Width / 2;
+        int cy = shortcutRow.Rect.Y + shortcutRow.Rect.Height / 2;
+        Assert.Equal(FlyoutHitKind.SetCreateShortcuts, layout.HitTest(cx, cy)?.Kind);
+    }
 }
